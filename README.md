@@ -859,7 +859,9 @@ has no password and no secret. Without `CSS_JWT_SECRET` the container stops at s
 `permissions: contents: read`. The file stops at `verify`: no `package -DskipTests`, no deploy job, no
 deploy hook, no secret.
 
-<!-- actions-run -->
+A green verify on commit `b6923d2` (job `verify`: PostgreSQL 16 service, `mvn -B -ntp verify`,
+`Tests run: 197, Failures: 0, Errors: 0`, `BUILD SUCCESS`):
+https://github.com/warfolame/corporate-dev/actions/runs/47518586492
 
 ### Freeze
 

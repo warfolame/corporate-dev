@@ -1,5 +1,8 @@
 package io.github.warfolame.moveorder.config;
 
+import io.github.warfolame.moveorder.domain.DepositPayments;
+import io.github.warfolame.moveorder.domain.DownstreamRejected;
+import io.github.warfolame.moveorder.domain.DownstreamUnavailable;
 import io.github.warfolame.moveorder.domain.DuplicateMoveOrder;
 import io.github.warfolame.moveorder.domain.MoveOrder;
 import io.github.warfolame.moveorder.domain.MoveOrderId;
@@ -18,8 +21,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Registers move orders and changes their status. All business rules come in
- * through {@link MoveOrderRule}; storage goes through {@link MoveOrderJdbc}.
- * Who may call {@link #complete} is checked here too, not only on the URL.
+ * through {@link MoveOrderRule}; storage goes through {@link MoveOrderJdbc}; the payment provider
+ * through the port {@link DepositPayments}. Who may call {@link #complete} is checked here too,
+ * not only on the URL.
  */
 @Service
 public class MoveOrderService {
@@ -28,10 +32,12 @@ public class MoveOrderService {
 
     private final MoveOrderRule rules;
     private final MoveOrderJdbc orders;
+    private final DepositPayments payments;
 
-    public MoveOrderService(MoveOrderRule rules, MoveOrderJdbc orders) {
+    public MoveOrderService(MoveOrderRule rules, MoveOrderJdbc orders, DepositPayments payments) {
         this.rules = rules;
         this.orders = orders;
+        this.payments = payments;
     }
 
     /**
@@ -58,18 +64,43 @@ public class MoveOrderService {
      * {@link SecurityConfig}, with the same role: for a dispatcher this method never starts,
      * so no row is read and none changes. The domain rules still decide whether the move is allowed.
      *
+     * <p>Lab 6: settling with the payment provider is <b>required</b> for COMPLETED, and it happens
+     * <b>before</b> the status is written. A COMPLETED order is billed and cannot be reopened (Lab 1),
+     * so it must never be COMPLETED while the money is not settled. In order, inside one transaction
+     * that holds the row lock:
+     * <ol>
+     *   <li>already COMPLETED: return it as it is. No second settlement, so a retry is safe.</li>
+     *   <li>the rules refuse (not IN_PROGRESS): {@link TransitionNotAllowed}. The provider is not called.</li>
+     *   <li>{@code payments.settle} once. If it throws, nothing has been written: the row stays IN_PROGRESS.</li>
+     *   <li>write COMPLETED and log who did it.</li>
+     * </ol>
+     *
      * @param actor who completes it: {@code Authentication.getName()}, the token's {@code sub},
      *              never a name from the request body
      * @return the order in status COMPLETED
-     * @throws MoveOrderNotFound    if no order has this id
-     * @throws TransitionNotAllowed if the status table forbids it (only IN_PROGRESS may complete); nothing is written
+     * @throws MoveOrderNotFound      if no order has this id
+     * @throws TransitionNotAllowed   if the status table forbids it (only IN_PROGRESS may complete); nothing is written
+     * @throws DownstreamUnavailable  the provider timed out or answered 429 / 5xx; nothing is written
+     * @throws DownstreamRejected     the provider refused (4xx); nothing is written
      */
     @Transactional
     @PreAuthorize("hasRole('" + Roles.MANAGER + "')")
     public MoveOrder complete(MoveOrderId id, String actor) {
         Objects.requireNonNull(actor, "actor must not be null");
         MoveOrder order = orders.findByIdForUpdate(id).orElseThrow(() -> new MoveOrderNotFound(id));
+        if (order.status() == MoveOrderStatus.COMPLETED) {
+            log.info("move order {} ({}) already COMPLETED, asked again by {}: not settled twice",
+                    order.number().value(), id.value(), actor);
+            return order;
+        }
         MoveOrder completed = move(order, MoveOrderStatus.COMPLETED);
+        try {
+            payments.settle(order.number());
+        } catch (DownstreamUnavailable | DownstreamRejected e) {
+            log.info("move order {} ({}) stays {}: settlement failed, {}",
+                    order.number().value(), id.value(), order.status(), e.getMessage());
+            throw e;
+        }
         orders.updateStatus(completed);
         log.info("move order {} ({}) {} -> {} by {}",
                 order.number().value(), id.value(), order.status(), completed.status(), actor);

@@ -84,10 +84,12 @@ public class MoveOrderController {
     /**
      * The locked action. Who completes it is the token's user ({@code getName()}, the {@code sub}
      * claim). There is no request body: an {@code actor} or {@code role} sent in JSON is ignored.
+     * Since Lab 6 it settles the order with the payment provider first: no settlement, no COMPLETED.
      */
     @PostMapping("/{id}/complete")
     @Operation(summary = "Complete a move order: IN_PROGRESS -> COMPLETED. MANAGER only")
-    @ApiResponse(responseCode = "200", description = "Completed. The body shows status COMPLETED",
+    @ApiResponse(responseCode = "200", description = "Completed and settled with the payment provider, or already COMPLETED"
+            + " (then the provider is not called again). The body shows status COMPLETED",
             content = @Content(schema = @Schema(implementation = MoveOrderResponse.class)))
     @ApiResponse(responseCode = "400", description = "VALIDATION: id is not a UUID",
             content = @Content(schema = @Schema(implementation = ErrorBody.class)))
@@ -97,7 +99,14 @@ public class MoveOrderController {
             content = @Content(schema = @Schema(implementation = ErrorBody.class)))
     @ApiResponse(responseCode = "404", description = "NOT_FOUND: no move order has this id",
             content = @Content(schema = @Schema(implementation = ErrorBody.class)))
-    @ApiResponse(responseCode = "409", description = "INVALID_TRANSITION: the order is not IN_PROGRESS; it does not change",
+    @ApiResponse(responseCode = "409", description = "INVALID_TRANSITION: the order is REQUESTED or SCHEDULED; it does not change"
+            + " and the payment provider is not called",
+            content = @Content(schema = @Schema(implementation = ErrorBody.class)))
+    @ApiResponse(responseCode = "422", description = "DOWNSTREAM_REJECTED: the payment provider refused the settlement (4xx);"
+            + " the order stays IN_PROGRESS",
+            content = @Content(schema = @Schema(implementation = ErrorBody.class)))
+    @ApiResponse(responseCode = "503", description = "DOWNSTREAM: the payment provider timed out or answered 429 / 5xx;"
+            + " the order stays IN_PROGRESS, try again later",
             content = @Content(schema = @Schema(implementation = ErrorBody.class)))
     public MoveOrderResponse complete(@PathVariable UUID id, Authentication authentication) {
         return MoveOrderResponse.from(service.complete(new MoveOrderId(id), authentication.getName()));

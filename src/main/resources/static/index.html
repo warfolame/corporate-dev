@@ -142,6 +142,8 @@
         <h2 id="complete-title">Complete the move <span class="chip chip--senior">MANAGER only</span></h2>
         <p>
           Closes the order and bills the customer: <code>IN_PROGRESS → COMPLETED</code>.
+          The payment provider settles it first; if it does not answer, the answer is <strong>503</strong>
+          and the order stays <code>IN_PROGRESS</code>.
           A dispatcher gets <strong>403</strong> and the order stays as it is.
           Who completed it is the token's user, never a name from the request.
         </p>

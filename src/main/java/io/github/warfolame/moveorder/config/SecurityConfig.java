@@ -47,8 +47,10 @@ public class SecurityConfig {
                 .authorizeHttpRequests(rules -> rules
                         // 1. log in: you come here to get a token
                         .requestMatchers(POST, "/api/v1/auth/login").permitAll()
-                        // 2. health (and the product name from Lab 4)
-                        .requestMatchers(GET, "/actuator/health", "/actuator/info").permitAll()
+                        // 2. actuator: health and info answer (the product name from Lab 4). Every other
+                        //    actuator path is not exposed (exposure.include: health, info), so it does not
+                        //    exist in this process: 404 for everybody (env, metrics, heapdump, ...)
+                        .requestMatchers(GET, "/actuator/**").permitAll()
                         // 3. the static auth page, its css and js
                         .requestMatchers(GET, PAGE).permitAll()
                         // 4. the contract
@@ -59,7 +61,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/**").hasAnyRole(Roles.DISPATCHER, Roles.MANAGER)
                         // who am I: either role
                         .requestMatchers(GET, "/api/me").hasAnyRole(Roles.DISPATCHER, Roles.MANAGER)
-                        // 7. everything else, including actuator env/beans/heapdump: nobody
+                        // 7. everything else (POST /actuator/shutdown, /internal/...): nobody
                         .anyRequest().denyAll())
                 // the credential is Authorization: Bearer <JWT>, checked by JwtConfig's JwtDecoder
                 .oauth2ResourceServer(server -> server

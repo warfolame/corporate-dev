@@ -32,7 +32,8 @@ public class MoveOrderDemo implements CommandLineRunner {
     public void run(String... args) {
         MoveOrder order = MoveOrder.requested(
                 MoveOrderId.newId(), new MoveOrderNumber("MO-2026-0042"), "2-room flat: Abay 10 -> Dostyk 5");
-        log.info("New order: {}", order);
+        // ids and the status, never the title: a log line is not a place for what the customer wrote
+        log.info("New order: {} {}", order.number().value(), order.status());
 
         tryMove(order, SCHEDULED);
 

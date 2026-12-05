@@ -24,7 +24,8 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>a valid token whose role the rule does not allow: 403 {@code FORBIDDEN} "not allowed for your role"</li>
  * </ul>
  *
- * The token itself is never logged and never echoed.
+ * The token itself is never logged and never echoed. The {@code correlationId} is the one
+ * {@link CorrelationFilter} chose before this chain ran; this class mints none.
  */
 public class SecurityErrors implements AuthenticationEntryPoint, AccessDeniedHandler {
 
@@ -42,25 +43,23 @@ public class SecurityErrors implements AuthenticationEntryPoint, AccessDeniedHan
     @Override
     public void commence(HttpServletRequest request, HttpServletResponse response,
                          AuthenticationException e) throws IOException {
-        log.info("401 {} {} correlationId={}", request.getMethod(), request.getRequestURI(),
-                CorrelationId.of(request));
+        log.info("401 {} {}", request.getMethod(), request.getRequestURI());
         response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
-        write(request, response, HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", TOKEN_REQUIRED);
+        write(response, HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", TOKEN_REQUIRED);
     }
 
     @Override
     public void handle(HttpServletRequest request, HttpServletResponse response,
                        AccessDeniedException e) throws IOException {
-        log.info("403 {} {} for {} correlationId={}", request.getMethod(), request.getRequestURI(),
-                request.getRemoteUser(), CorrelationId.of(request));
-        write(request, response, HttpStatus.FORBIDDEN, "FORBIDDEN", NOT_ALLOWED);
+        log.info("403 {} {} for {}", request.getMethod(), request.getRequestURI(), request.getRemoteUser());
+        write(response, HttpStatus.FORBIDDEN, "FORBIDDEN", NOT_ALLOWED);
     }
 
-    private void write(HttpServletRequest request, HttpServletResponse response,
-                       HttpStatus status, String code, String message) throws IOException {
-        String correlationId = CorrelationId.of(request);
+    /** The response header {@code X-Correlation-Id} is already set by {@link CorrelationFilter}. */
+    private void write(HttpServletResponse response, HttpStatus status, String code, String message)
+            throws IOException {
+        String correlationId = ApiErrorAdvice.correlation();
         response.setStatus(status.value());
-        response.setHeader(CorrelationId.HEADER, correlationId);
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
         json.writeValue(response.getOutputStream(), new ErrorBody(code, message, correlationId));

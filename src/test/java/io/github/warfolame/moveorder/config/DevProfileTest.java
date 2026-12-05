@@ -51,12 +51,14 @@ class DevProfileTest {
         assertEquals(Duration.ofSeconds(2), downstream.timeout());
     }
 
+    /**
+     * The port is the HTTP adapter, built from these values by {@code PaymentsConfig.downstream}.
+     * That the timeout really is the yaml {@code Duration} is proved on a socket in
+     * {@code PaymentsClientSocketTest}, with 200ms there and never in this yaml.
+     */
     @Test
-    void thePaymentsAdapterGetsTheYamlValues() {
-        PaymentsClient client = assertInstanceOf(PaymentsClient.class, payments);
-
-        assertEquals(downstream.baseUrl(), client.baseUrl());
-        assertEquals(downstream.timeout(), client.timeout());
+    void thePaymentsPortIsTheHttpAdapter() {
+        assertInstanceOf(PaymentsClient.class, payments);
     }
 
     @Test

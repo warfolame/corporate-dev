@@ -2,7 +2,13 @@ package io.github.warfolame.moveorder.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
+import io.github.warfolame.moveorder.domain.DepositPayments;
+import io.github.warfolame.moveorder.domain.DownstreamRejected;
+import io.github.warfolame.moveorder.domain.DownstreamUnavailable;
 import io.github.warfolame.moveorder.domain.MoveOrder;
 import io.github.warfolame.moveorder.domain.MoveOrderId;
 import io.github.warfolame.moveorder.domain.MoveOrderNotFound;
@@ -21,11 +27,16 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 /**
  * The second lock and the status change, without HTTP: {@code @PreAuthorize} on
  * {@link MoveOrderService#complete} against the real PostgreSQL. Even if a URL rule were
  * forgotten, a dispatcher could not complete an order through the service.
+ *
+ * <p>Lab 6: the README "Downstream" column at the service. The payment provider is a mocked port
+ * here ({@code SettleBeforeCompleteTest} uses a real socket): settling is required before COMPLETED,
+ * so when it fails the row stays IN_PROGRESS, and a completed order is never settled twice.
  */
 @SpringBootTest
 class CompleteMoveOrderTest {
@@ -38,6 +49,9 @@ class CompleteMoveOrderTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @MockitoBean
+    private DepositPayments payments;
 
     private final MoveOrder inProgress = MoveOrder.requested(
                     MoveOrderId.newId(), new MoveOrderNumber("MO-2026-0042"), "2-room flat: Abay 10 -> Dostyk 5")
@@ -61,6 +75,7 @@ class CompleteMoveOrderTest {
                 () -> service.complete(inProgress.id(), "nobody"));
 
         assertEquals(MoveOrderStatus.IN_PROGRESS, stored(inProgress));
+        verifyNoInteractions(payments);
     }
 
     @Test
@@ -69,6 +84,7 @@ class CompleteMoveOrderTest {
         assertThrows(AccessDeniedException.class, () -> service.complete(inProgress.id(), "aliya"));
 
         assertEquals(MoveOrderStatus.IN_PROGRESS, stored(inProgress));
+        verifyNoInteractions(payments);
     }
 
     @Test
@@ -78,6 +94,41 @@ class CompleteMoveOrderTest {
 
         assertEquals(MoveOrderStatus.COMPLETED, completed.status());
         assertEquals(MoveOrderStatus.COMPLETED, stored(inProgress));
+        verify(payments).settle(inProgress.number());
+    }
+
+    @Test
+    @WithMockUser(username = "nurlan", roles = Roles.MANAGER)
+    void providerUnavailableLeavesTheRowInProgress() {
+        doThrow(new DownstreamUnavailable("downstream timeout")).when(payments).settle(inProgress.number());
+
+        assertThrows(DownstreamUnavailable.class, () -> service.complete(inProgress.id(), "nurlan"));
+
+        assertEquals(MoveOrderStatus.IN_PROGRESS, stored(inProgress));
+        verify(payments).settle(inProgress.number());
+    }
+
+    @Test
+    @WithMockUser(username = "nurlan", roles = Roles.MANAGER)
+    void providerRejectionLeavesTheRowInProgress() {
+        doThrow(new DownstreamRejected("downstream 400")).when(payments).settle(inProgress.number());
+
+        assertThrows(DownstreamRejected.class, () -> service.complete(inProgress.id(), "nurlan"));
+
+        assertEquals(MoveOrderStatus.IN_PROGRESS, stored(inProgress));
+        verify(payments).settle(inProgress.number());
+    }
+
+    /** The row already moved: the service returns it and does not ask the provider again. */
+    @Test
+    @WithMockUser(username = "nurlan", roles = Roles.MANAGER)
+    void anAlreadyCompletedOrderIsReturnedWithoutASecondSettlement() {
+        service.complete(inProgress.id(), "nurlan");
+
+        MoveOrder again = service.complete(inProgress.id(), "nurlan");
+
+        assertEquals(MoveOrderStatus.COMPLETED, again.status());
+        verify(payments).settle(inProgress.number());
     }
 
     @Test
@@ -89,6 +140,7 @@ class CompleteMoveOrderTest {
         assertThrows(TransitionNotAllowed.class, () -> service.complete(requested.id(), "nurlan"));
 
         assertEquals(MoveOrderStatus.REQUESTED, stored(requested));
+        verifyNoInteractions(payments);
     }
 
     @Test

@@ -6,6 +6,8 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -16,6 +18,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.jayway.jsonpath.JsonPath;
 import io.github.warfolame.moveorder.config.Application;
 import io.github.warfolame.moveorder.config.TokenService;
+import io.github.warfolame.moveorder.domain.DepositPayments;
 import io.github.warfolame.moveorder.domain.MoveOrder;
 import io.github.warfolame.moveorder.domain.MoveOrderId;
 import io.github.warfolame.moveorder.domain.MoveOrderNumber;
@@ -44,12 +47,14 @@ import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 /**
  * The whole application on PostgreSQL with real logins and real tokens: the marker's path
- * without a browser. Nothing is mocked; every request goes through the filter chain.
+ * without a browser. Every request goes through the filter chain. Only the payment provider is a
+ * mocked port (it says yes); {@code SettleBeforeCompleteTest} puts it on a real socket.
  */
 @SpringBootTest(classes = Application.class)
 @AutoConfigureMockMvc
@@ -67,6 +72,10 @@ class AuthFlowTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    /** Lab 6: the payment provider. Settles every order here. */
+    @MockitoBean
+    private DepositPayments payments;
 
     /** The real encoder with the dev secret, to build tokens login would never issue. */
     @Autowired
@@ -193,6 +202,7 @@ class AuthFlowTest {
                 .andExpect(jsonPath("$.correlationId").value("desk-4422"));
 
         assertEquals(MoveOrderStatus.IN_PROGRESS, storedStatus(inProgress));
+        verifyNoInteractions(payments);
     }
 
     @Test
@@ -207,20 +217,25 @@ class AuthFlowTest {
         assertEquals(MoveOrderStatus.COMPLETED, storedStatus(inProgress));
         assertTrue(output.getAll().contains("IN_PROGRESS -> COMPLETED by nurlan"));
         assertFalse(output.getAll().contains(nurlan));
+        verify(payments).settle(inProgress.number());
     }
 
+    /**
+     * Lab 6 changed this row: a second complete of the same order is a safe retry, not a 409. The row
+     * already moved, so the service returns it as it is and does not settle with the provider again.
+     */
     @Test
-    void completingTwiceIsTheDomainErrorAndNot200() throws Exception {
+    void completingTwiceReturnsTheCompletedOrderAndSettlesOnce() throws Exception {
         String nurlan = tokenOf("nurlan", "manager-dev");
         String complete = PATH + "/" + inProgress.id().value() + "/complete";
         mvc.perform(post(complete).header("Authorization", bearer(nurlan))).andExpect(status().isOk());
 
         mvc.perform(post(complete).header("Authorization", bearer(nurlan)))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("INVALID_TRANSITION"))
-                .andExpect(jsonPath("$.message").value("Move order cannot go from COMPLETED to COMPLETED"));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"));
 
         assertEquals(MoveOrderStatus.COMPLETED, storedStatus(inProgress));
+        verify(payments).settle(inProgress.number());
     }
 
     /** Lab 1's forbidden row, now over HTTP with the right role: the policy still says no. */
@@ -235,6 +250,7 @@ class AuthFlowTest {
                 .andExpect(jsonPath("$.code").value("INVALID_TRANSITION"));
 
         assertEquals(MoveOrderStatus.REQUESTED, storedStatus(requested));
+        verifyNoInteractions(payments);
     }
 
     @Test
@@ -353,6 +369,8 @@ class AuthFlowTest {
                 .andExpect(jsonPath("$.paths['/api/v1/move-orders/{id}/complete'].post.responses['200']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/move-orders/{id}/complete'].post.responses['401']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/move-orders/{id}/complete'].post.responses['403']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/move-orders/{id}/complete'].post.responses['422']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/move-orders/{id}/complete'].post.responses['503']").exists())
                 .andExpect(jsonPath("$.paths['/api/me'].get.responses['200']").exists())
                 .andExpect(jsonPath("$.paths['/api/me'].get.responses['401']").exists())
                 .andExpect(jsonPath("$.components.securitySchemes['bearer-jwt'].scheme").value("bearer"));

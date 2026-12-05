@@ -99,7 +99,7 @@
     box.append(el('p', null, text));
   }
 
-  /** 400, 401, 403, 404, 409...: only code, message and correlationId from our error record. */
+  /** 400, 401, 403, 404, 409, 422, 503...: only code, message and correlationId from our error record. */
   function renderError(box, result, headline) {
     show(box, result.status === 0 ? 'warn' : 'error');
     const head = el('p', 'outcome__head');
@@ -358,6 +358,11 @@
         }
       } else if (result.status === 409) {
         note(box, 'The order did not change: only an IN_PROGRESS order can be completed.');
+      } else if (result.status === 503) {
+        note(box, 'The payment provider did not answer in time. The order was not completed: it is still '
+            + 'IN_PROGRESS. Try again later.');
+      } else if (result.status === 422) {
+        note(box, 'The payment provider refused to settle this order. It is still IN_PROGRESS.');
       } else if (result.status === 401 && !result.tokenSent) {
         note(box, 'No token was sent. Sign in first.');
       }

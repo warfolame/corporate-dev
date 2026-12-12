@@ -1,6 +1,9 @@
-# mvn verify on every push and every pull request, against PostgreSQL 16.
-# The job uses the dev profile: application-dev.yaml points at localhost:5432, user css,
-# password css. That password exists only on this runner. No deploy job: the job stops at verify.
+# Two jobs on every push and every pull request, both against a fresh PostgreSQL 16.
+#   verify: mvn verify with the dev profile (application-dev.yaml: localhost:5432, user css, password css;
+#           that password exists only on this runner).
+#   image:  only after verify is green. Builds the Docker image of this commit, starts it with the prod
+#           profile and settings from -e only, and checks health, the migrations and the first login.
+# Nothing is pushed to a registry and nothing is deployed: the pipeline stops at "this image starts".
 name: ci
 on: [push, pull_request]
 permissions:
@@ -31,3 +34,51 @@ jobs:
           java-version: "21"
           cache: maven
       - run: mvn -B -ntp verify
+
+  image:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: css
+          POSTGRES_PASSWORD: css
+          POSTGRES_DB: css
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U css -d css"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image of this commit
+        run: docker build -t move-order-tracker:${{ github.sha }} .
+      - name: Start it with the prod profile (every setting from -e)
+        run: |
+          BOOTSTRAP_PASSWORD="$(openssl rand -hex 16)"
+          echo "::add-mask::$BOOTSTRAP_PASSWORD"
+          echo "BOOTSTRAP_PASSWORD=$BOOTSTRAP_PASSWORD" >> "$GITHUB_ENV"
+          docker run -d --name app --network host \
+            -e SPRING_PROFILES_ACTIVE=prod \
+            -e CSS_DB_URL=jdbc:postgresql://localhost:5432/css -e CSS_DB_USER=css -e CSS_DB_PASSWORD=css \
+            -e CSS_DOWNSTREAM_URL=http://localhost:9090 -e CSS_NOTIFY_URL=http://localhost:9090 \
+            -e CSS_JWT_SECRET="$(openssl rand -hex 32)" \
+            -e CSS_BOOTSTRAP_MANAGER=ci-manager -e CSS_BOOTSTRAP_PASSWORD="$BOOTSTRAP_PASSWORD" \
+            move-order-tracker:${{ github.sha }}
+      - name: Health 200, five migrations, the first manager signs in, no dev users
+        run: |
+          for i in $(seq 1 60); do curl -fs localhost:8080/actuator/health && break; sleep 2; done
+          curl -fs localhost:8080/actuator/health | grep -q '"UP"'
+          docker logs app > app.log 2>&1
+          grep -q 'Successfully applied 5 migrations' app.log
+          curl -fs -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
+            -d "{\"username\":\"ci-manager\",\"password\":\"$BOOTSTRAP_PASSWORD\"}" | grep -q accessToken
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/api/v1/auth/login \
+            -H 'Content-Type: application/json' -d '{"username":"nurlan","password":"manager-dev"}')" = 401
+      - name: Container log
+        if: always()
+        run: docker logs app || true

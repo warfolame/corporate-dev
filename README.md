@@ -1,6 +1,251 @@
 ## Product
 
-We build a move order tracker for a moving company. People track move orders.
+We build a move order tracker for a moving company. Dispatchers take orders, price them, book crews and
+start moves; managers complete them (the money is settled first), run the crews, the staff and the report.
+The sections after [Midterm 2](#midterm-2-the-whole-back-office) are the labs in the order they were built.
+
+## Midterm 2: the whole back office
+
+After Lab 6 the teacher asked for a bigger product: one table and one locked action were too dry. So the
+freeze was lifted (see [`CHANGELOG.md`](CHANGELOG.md)) and the tracker grew into the back office of a
+moving company. It is still **one** Spring Boot application, **one** PostgreSQL and **one** image.
+
+### What it does now
+
+| Who | Does | Where |
+|---|---|---|
+| dispatcher | takes an order: customer, phone, from, to, rooms, distance, floor, elevator; sees the price while typing | tab *New order*: `POST /api/v2/quotes`, `POST /api/v2/move-orders` |
+| dispatcher | records the deposit, books a crew for a day, starts the move, cancels with a reason | order card: `/deposit`, `/schedule`, `/start`, `/cancel` |
+| manager | completes the move: the payment provider settles the money first | `/complete` (Lab 6) |
+| manager | adds crews and switches them off, sees the report, adds staff logins | tabs *Crews*, *Reports*, *Staff* |
+| customer | gets an SMS when the crew is booked, the move is cancelled or completed | `POST {app.notifications.base-url}/notifications`, a side effect |
+| everyone | reads the history of an order: what happened, who did it, when, with which correlation id | `GET /api/v2/move-orders/{id}/history` |
+
+The page at `http://localhost:8080/` is the whole back office: orders with filters, search and pages; the
+order card with only the buttons its status and the role allow; a new-order form with a live price; crews
+free or busy on a day; the report (manager); staff (manager); and the list of requests the page sent,
+each with its `X-Correlation-Id`.
+
+### Lifecycle
+
+```text
+REQUESTED --deposit--> REQUESTED (paid) --book crew + day--> SCHEDULED --start, on that day--> IN_PROGRESS
+    |                                                            |                                |
+    +---------------- cancel, with a reason ---------------------+                                | complete (MANAGER):
+                              |                                                                   | the provider settles,
+                              v                                                                   v then the row moves
+                          CANCELLED  (the crew's day is free again)                           COMPLETED
+```
+
+| Rule | Who checks it | Answer when broken |
+|---|---|---|
+| the status table below | `TransitionRule` (`MoveOrderPolicy`) | 409 `INVALID_TRANSITION` |
+| no crew is booked before the deposit | `DepositRequiredRule` | 409 `INVALID_TRANSITION` |
+| one move per crew per day | PostgreSQL: `UNIQUE (crew_id, move_date)` in `crew_booking` | 409 `CREW_BUSY` |
+| a crew of N movers takes up to 2N rooms; an inactive crew takes nothing | `Crew.checkCanTake` | 409 `CREW_UNAVAILABLE` |
+| no booking for a day in the past (Asia/Almaty) | `MoveOrderService.schedule` | 400 `VALIDATION` |
+| no start before the booked day | `MoveOrderService.start` | 409 `INVALID_TRANSITION` |
+| a cancel has a reason | `CancelRequest` and the `CHECK` `move_order_cancel_has_reason` | 400 `VALIDATION` |
+
+Two dispatchers who book the same crew for the same day at the same moment both pass the Java check;
+the database lets one row in and the other gets 409 `CREW_BUSY` (`ScheduleSideEffectsTest` runs that race
+on two threads).
+
+### Price
+
+The tariff is configuration (`app.pricing` in `application.yaml`, bound to `PricingProperties`).
+`PriceCalculator` (domain, no Spring) turns it into lines a customer can check:
+
+| Line | Tariff | 3 rooms, 6 km, 4th floor, no elevator |
+|---|---|---|
+| Call-out: truck, crew, packing | `base-kzt: 20000` | 20,000 |
+| Rooms | `per-room-kzt: 15000` | 45,000 |
+| Distance after the first `included-km: 5` | `per-km-kzt: 400` | 400 |
+| Stairs, only without an elevator above the 1st floor | `stairs-per-floor-per-room-kzt: 1500` | 13,500 |
+| **Total** | | **78,900** |
+| Deposit: `deposit-percent: 20`, rounded **up** to 100 | | 15,800 |
+
+The price is stored with the order when it is taken. A new tariff changes new quotes, never an order the
+customer already agreed to.
+
+### API v2, and what happens to v1
+
+| Method and path | Role | Success | Errors of its own |
+|---|---|---|---|
+| `POST /api/v2/quotes` | both | 200 lines, total, deposit | 400 |
+| `POST /api/v2/move-orders` | both | 201 + `Location`, the card | 400, 409 `DUPLICATE` |
+| `GET /api/v2/move-orders?status=&q=&page=&size=` | both | 200 page (phones masked: `+7 7** *** **01`) | 400 (bad status, size not 1..100) |
+| `GET /api/v2/move-orders/{id}` | both | 200 card with `actions` for this role | 400 (not a UUID), 404 |
+| `GET /api/v2/move-orders/{id}/history` | both | 200 events | 404 |
+| `POST /api/v2/move-orders/{id}/deposit` | both | 200 (twice is still one event) | 404, 409 |
+| `POST /api/v2/move-orders/{id}/schedule` `{crewId, moveDate}` | both | 200 | 400, 404, 409 `INVALID_TRANSITION` / `CREW_BUSY` / `CREW_UNAVAILABLE` |
+| `POST /api/v2/move-orders/{id}/start` | both | 200 | 409 |
+| `POST /api/v2/move-orders/{id}/complete` | **MANAGER** | 200 | 403, 409, 422 `DOWNSTREAM_REJECTED`, 503 `DOWNSTREAM` |
+| `POST /api/v2/move-orders/{id}/cancel` `{reason}` | both | 200 | 400, 409 |
+| `GET /api/v2/crews?freeOn=` | both | 200 crews, `free` on that day | 400 |
+| `POST /api/v2/crews`, `.../{id}/deactivate`, `.../{id}/activate` | **MANAGER** | 201 / 200 | 400, 403, 404, 409 `DUPLICATE` |
+| `GET /api/v2/reports/summary` | **MANAGER** | 200 | 403 |
+| `GET /api/v2/staff`, `POST /api/v2/staff`, `.../{username}/disable`, `.../enable` | **MANAGER** | 200 / 201 | 400, 403, 404, 409 `DUPLICATE` |
+
+Every error, in v1 and v2, is the same body: `{"code", "message", "correlationId"}`. Codes: `VALIDATION`,
+`UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `DUPLICATE`, `INVALID_TRANSITION`, `CREW_BUSY`,
+`CREW_UNAVAILABLE`, `DOWNSTREAM_REJECTED`, `DOWNSTREAM`.
+
+**Why a v2 and not a bigger v1.** A new order now needs a customer, addresses and the size of the move:
+new *required* fields. Adding them to `POST /api/v1/move-orders` would turn every old client's request
+into a 400. New endpoints or new optional fields would have been fine in v1; a new required field is a
+breaking change, so it gets a new version. v1 keeps its paths, bodies and codes, is marked
+`deprecated` in `/swagger-ui.html`, and every v1 answer says so in headers:
+
+```text
+Deprecation: @1797033600                       (since 2026-12-12)
+Sunset: Tue, 01 Jun 2027 00:00:00 GMT          (v1 may be removed after this day)
+Link: </api/v2/move-orders>; rel="successor-version"
+```
+
+### Who may do what
+
+| Action | DISPATCHER | MANAGER | First lock (URL rule) | Second lock |
+|---|---|---|---|---|
+| orders, quotes, deposit, book, start, cancel, crews list | yes | yes | `/api/v1/**`, `/api/v2/**` authenticated with a role | the status rules |
+| complete (settle money) | **403** | yes | `POST /api/v*/move-orders/*/complete` | `@PreAuthorize` on `MoveOrderService.complete` |
+| add or switch off a crew | **403** | yes | `POST /api/v2/crews`, `/api/v2/crews/**` | `@PreAuthorize` on `CrewService` |
+| report | **403** | yes | `/api/v2/reports/**` | `@PreAuthorize` on `ReportService` |
+| staff logins | **403** | yes | `/api/v2/staff`, `/api/v2/staff/**` | `@PreAuthorize` on `StaffService` |
+
+Staff logins live in the table `app_user` as BCrypt hashes (`{bcrypt}$2a$10$...`), never as text, and
+never in a log line. A disabled login cannot sign in again; a token it already has works until it
+expires (15 minutes): that is the price of stateless JWT, and we accept it. A manager cannot disable
+their own login. In `dev` the two classroom users still exist in memory (`aliya`, `nurlan`); in `prod`
+there are none, and the first manager comes from `CSS_BOOTSTRAP_MANAGER` and `CSS_BOOTSTRAP_PASSWORD`
+(both or neither, password 12+ characters), created only while `app_user` has no manager.
+
+### Schema: Flyway
+
+The hand-written `schema.sql` became migrations in
+[`src/main/resources/db/migration`](src/main/resources/db/migration). Flyway runs them when the app starts,
+in every profile, and writes what it did into `flyway_schema_history`.
+
+| Version | Adds |
+|---|---|
+| `V1__move_order.sql` | the Lab 3 table, exactly as it was |
+| `V2__move_details_and_cancel.sql` | customer, addresses, rooms, distance, floor, elevator, price, deposit, `cancel_reason`, `updated_at`; status `CANCELLED`; a cancel needs a reason (`CHECK`); index for the list |
+| `V3__crews.sql` | `crew` (name `UNIQUE`, size 2..8), `crew_booking` with `UNIQUE (crew_id, move_date)` |
+| `V4__move_order_event.sql` | the history: type, status, actor, note, correlation id, time |
+| `V5__app_user.sql` | staff logins: username (`CHECK` on the format), hash, role, enabled |
+
+A database from Labs 3–6 already has the V1 table: `baseline-on-migrate: true` with `baseline-version: 1`
+marks it as V1 and runs V2..V5 on top, no data lost. A migration that ran is never edited; a change is a
+new `V6__...`. The demo data is not a migration: `db/dev/afterMigrate.sql` is in the `dev` locations
+only and puts three crews and five orders (one per status) back on every dev start.
+
+### Integrations: one required call, one side effect
+
+| | Settlement (payment provider) | SMS (notification gateway) |
+|---|---|---|
+| Call | `POST {app.downstream.base-url}/settlements` | `POST {app.notifications.base-url}/notifications` `{orderNumber, event}` |
+| Required? | **required**: no settlement, no `COMPLETED` | **side effect**: the order is right without it |
+| When | inside the transaction, before the row moves | **after the commit** (`@TransactionalEventListener(AFTER_COMMIT)`) |
+| Timeout | `2s` | `1s` |
+| If it fails | 503 / 422, the row stays `IN_PROGRESS`, nothing is written | a WARN line and `notifications{outcome="failed"}` + 1; the booking, cancel or completion **stays** |
+| If our transaction rolls back | the provider was asked, nothing changes on our side; the next click asks again | **nothing is sent** (no SMS about a booking that did not happen) |
+| Retry | no: money is not sent twice blindly, the manager clicks again | no: an SMS twice is worse than none |
+| Correlation id | `X-Correlation-Id` header | the same header: the page's id reaches both |
+
+What we never retry automatically: anything that moves money (`/settlements`), anything that a person
+reads (`/notifications`), and a 4xx (the request itself is wrong; sending it again gets the same
+answer). A retry is a new request from a person, and it is safe: completing a `COMPLETED` order is 200
+without a second settlement, recording a paid deposit is 200 without a second event.
+
+### Signals: logs, metrics, traces
+
+| Signal | What we have |
+|---|---|
+| Logs | every line in a request has `correlationId=`; one INFO per notified customer, one WARN per failed SMS, one line per failed settlement; ids and statuses only, no names, phones, passwords or tokens |
+| Metrics | Micrometer counters `move_orders.events{type}` (one per history event) and `notifications{outcome}`; `http.client.requests` for both outbound clients. In-process: `/actuator/metrics` stays 404 |
+| Traces | no tracing system. The correlation id is our trace id: the page makes it, it goes through the app to the provider and the SMS gateway, and it is **stored** in the history row of every change |
+
+### Architecture: a modular monolith
+
+| Module | Tables it writes | Code | Talks to others through |
+|---|---|---|---|
+| Orders | `move_order` | `MoveOrderService`, `MoveOrderJdbc`, `MoveOrderPolicy`, rules | the service methods |
+| Crews and booking | `crew`, `crew_booking` | `CrewService`, `CrewJdbc`, `Crew` | called by Orders inside the same transaction |
+| Pricing | none | `PriceCalculator`, `Tariff` | a pure function |
+| History | `move_order_event` | `MoveOrderEventJdbc` | written by Orders |
+| Payments | none (the provider's) | port `DepositPayments`, adapter `PaymentsClient` | a port |
+| Notifications | none (the gateway's) | port `CustomerNotifications`, `CustomerNotifier`, `NotificationsClient` | an event after commit |
+| Staff and auth | `app_user` | `StaffService`, `StaffJdbc`, `UsersConfig`, `TokenService` | Spring Security |
+| Reports | none, reads all | `ReportService`, `ReportJdbc` | read-only SQL |
+
+The packages are still the Lab 1 layers (`domain`, `config`, `persistence`, `client`, `handler`); the
+module borders are the ports, the events and the tables each module writes.
+
+**What could become a service later, in this order:**
+
+1. **Notifications.** It already talks to the rest only through one event after the commit, and its
+   failure does not matter to an order. As a service it would read order events from a queue (an outbox
+   table in our database, a broker in between). Not now: one SMS gateway does not need a second
+   deployable, a broker and a second on-call.
+2. **Reports.** Read-only. When the numbers get heavy they move to a replica or a warehouse, not to a
+   new API.
+3. **Pricing**, only if the website or a partner must quote without our back office. Today it is
+   one class.
+
+**What stays together:** booking a crew and moving the order to `SCHEDULED` are one commit; the
+`UNIQUE` constraint decides a race in the same database. Split into two services, that is a saga with
+compensations for a two-row write.
+
+### Trade-offs
+
+| Choice | We get | We pay |
+|---|---|---|
+| **modular monolith**, not microservices | one deploy, one transaction for booking + status, one place to read the logs | one team's release train; a slow report shares the CPU with the dispatchers |
+| SMS **after the commit**, no outbox | no broker, an SMS never announces a change that rolled back | if the app dies between the commit and the send, that SMS is lost; the outbox is the next step |
+| **JDBC** by hand, not JPA | every query and lock (`FOR UPDATE`) is visible and tested | more code to write |
+| **stateless JWT** | no session table, any instance checks a token | a disabled login keeps its token up to 15 minutes |
+| **v1 kept** next to v2 | old clients keep working until the sunset | two controllers to keep correct |
+
+### One production failure, step by step
+
+*The payment provider is down at the end of a move.*
+
+1. The manager clicks **Complete and settle**. The page sends `X-Correlation-Id: page-ed7d76046b36`.
+2. `RestClient` gives up after `2s`; `PaymentsClient` turns that into `DownstreamUnavailable`.
+3. Nothing was written: the transaction rolls back, the row is `IN_PROGRESS`, no `COMPLETED` event, no SMS.
+4. The manager sees **503 `DOWNSTREAM`** and the same `correlationId`. Support searches the log for it and
+   finds the settlement line with the order number and the reason.
+5. When the provider is back, the manager clicks again: **200 `COMPLETED`**, one settlement. A third
+   click is 200 again, and the provider sees nothing new.
+
+The same story for the SMS gateway ends differently, on purpose: the booking stays, the log has
+`customer NOT notified ... (side effect: the change stays)`, and `notifications{outcome="failed"}` grows.
+
+### Week 15: the 5-minute demo
+
+| Topic | Show |
+|---|---|
+| running API | `/actuator/health` 200, `/swagger-ui.html` with v1 (deprecated) and v2 |
+| a business flow | as `aliya`: new order (price appears) → deposit → book a crew → start |
+| duplicate business key | send the same order again: 409 `DUPLICATE`, still one row |
+| locked action | as `aliya`: *Complete (MANAGER only)* → 403; as `nurlan`: complete → 200 |
+| downstream timeout | provider stopped → 503 `DOWNSTREAM`, the order stays `IN_PROGRESS`; provider back → 200 |
+| a race the database decides | book a busy crew → 409 `CREW_BUSY` |
+| a production failure | the story above, with the correlation id from the page found in the log |
+| an architecture trade-off | modular monolith vs microservices: what could leave first (Notifications) and why booking stays |
+
+### Tests added for this part
+
+| Test | What it locks |
+|---|---|
+| `PriceCalculatorTest`, `MoveDetailsTest`, `CrewTest` | the tariff by hand, deposit rounding, masked phones, crew size |
+| `MoveOrderPolicyTest` | the status table with the `CANCELLED` rows |
+| `OrdersV2ApiTest` | the whole flow over HTTP on PostgreSQL: 201 + price, 409 `DUPLICATE` with one row, 400 bodies, list filters and masking, deposit → book → start → 403 → 200 with one settlement, the history with actors and the caller's correlation id, 503 keeps `IN_PROGRESS`, `CREW_BUSY`, `CREW_UNAVAILABLE`, past day, start before the day, cancel frees the day, v1 deprecation headers |
+| `BackOfficeV2ApiTest` | crews, report and staff: a dispatcher gets 403 and nothing is written; a new login signs in, a disabled one cannot; the hash is BCrypt |
+| `ScheduleSideEffectsTest` | the SMS after commit; a failed SMS is counted and the booking stays; a rolled-back booking sends nothing; two threads, one crew, one day: one wins |
+| `StaffBootstrapTest` | the first prod manager: once, both values or neither, 12+ characters |
+| `MigrationsTest` | V1..V5 ran; the database itself refuses a cancel without a reason, an unknown status, a crew of one; the dev seed survives a crew that took a demo name |
+
 
 ## Core item
 
@@ -20,7 +265,8 @@ Null or blank values are rejected in the constructors.
 
 Statuses:
 
-`REQUESTED` → `SCHEDULED` → `IN_PROGRESS` → `COMPLETED`
+`REQUESTED` → `SCHEDULED` → `IN_PROGRESS` → `COMPLETED`, and `CANCELLED` from `REQUESTED` or `SCHEDULED`
+(midterm 2)
 
 `MoveOrderPolicy.move(from, to)` returns the new status if the change is allowed
 and throws `IllegalStateException` if it is forbidden.
@@ -33,6 +279,12 @@ and throws `IllegalStateException` if it is forbidden.
 | SCHEDULED | IN_PROGRESS | yes     | crew arrived, move started                                        |
 | REQUESTED | COMPLETED   | no      | cannot close an order with no crew scheduled (skipped scheduling) |
 | COMPLETED | IN_PROGRESS | no      | cannot reopen a completed, paid order                             |
+| IN_PROGRESS | COMPLETED | yes     | the money is settled, the move is closed                          |
+| REQUESTED | CANCELLED   | yes     | the customer called it off before a crew was booked               |
+| SCHEDULED | CANCELLED   | yes     | called off after booking: the crew's day is freed                 |
+| IN_PROGRESS | CANCELLED | no      | the crew is already carrying the boxes                            |
+| CANCELLED | SCHEDULED   | no      | a cancelled order stays cancelled: take a new order               |
+| COMPLETED | CANCELLED   | no      | a settled order is never cancelled                                |
 
 ## Forbidden — why
 
@@ -42,6 +294,10 @@ and throws `IllegalStateException` if it is forbidden.
 - **COMPLETED → IN_PROGRESS.** A completed order is already paid, and the crew has already been paid for it.
   Reopening it would change closed financial records and the crew's work history.
   Any extra work (a forgotten box, a damage claim) is a new order with its own price.
+- **IN_PROGRESS → CANCELLED.** The crew is at work and paid by the hour; a stop halfway is still a move to
+  complete and bill, not an order that never happened.
+- **CANCELLED → anything.** The crew's day was given to someone else. A customer who calls back is a new
+  order with today's price.
 
 ## Rules
 
@@ -255,9 +511,10 @@ What the provider printed (one line per POST, none for the repeat, none while it
 
 ## Storage
 
-Move orders live in PostgreSQL, in one table written by hand in
-[`src/main/resources/db/schema.sql`](src/main/resources/db/schema.sql). Nothing generates it:
-no ORM, no migration tool. The application talks to it over plain JDBC.
+Move orders live in PostgreSQL, in a table written by hand. Since midterm 2 that Lab 3 file is the first
+Flyway migration, [`V1__move_order.sql`](src/main/resources/db/migration/V1__move_order.sql), and V2..V5
+add to it (see [Schema: Flyway](#schema-flyway)). Still no ORM: the application talks to PostgreSQL over
+plain JDBC.
 
 ```sql
 CREATE TABLE move_order (
@@ -302,7 +559,7 @@ that would commit the first `INSERT` of `insertTwice`.
 
 `@Transactional` is on `MoveOrderService`, not on a policy and not on the test. The test reads
 each count outside the transaction under test, so it sees only what was really committed.
-Before every test it drops `move_order` and runs `schema.sql`, so it starts from an empty table.
+Before every test it empties the tables (`TestDatabase.clean`; since midterm 2 Flyway owns the schema), so it starts from no rows.
 
 ### Rollback, proved in psql first
 
@@ -603,9 +860,9 @@ logs who did it. The domain policy stays plain Java: `TransitionNotAllowed` is a
 | no token                                   | 401. The service method is not called.                               |
 
 A new order is `REQUESTED`, and Lab 1 only lets `IN_PROGRESS` be completed. So the dev profile
-also runs [`db/dev-data.sql`](src/main/resources/db/dev-data.sql): one demo order `MO-2026-0001`
-(id `5eed0001-2026-4000-8000-000000000001`), put back to `IN_PROGRESS` on every start. The schema
-is unchanged; prod does not run this file.
+also runs [`db/dev/afterMigrate.sql`](src/main/resources/db/dev/afterMigrate.sql) (until midterm 2:
+`db/dev-data.sql`): the demo order `MO-2026-0001` (id `5eed0001-2026-4000-8000-000000000001`) is put back
+to `IN_PROGRESS` on every start, next to the other demo orders and crews. Prod does not run this file.
 
 ### `GET /api/me`
 
@@ -616,6 +873,10 @@ The `Authentication` the filter put into the security context for this request, 
 ```
 
 ### The auth page
+
+Since midterm 2 the page is the whole back office (see [What it does now](#what-it-does-now)); the
+sign-in, the token in one variable, the 403 for `aliya`, the countdown, the log out and the request log
+below work the same way, now on the order card.
 
 `http://localhost:8080/` is our own page, served by the same Spring Boot process from
 [`src/main/resources/static/`](src/main/resources/static/) (`index.html`, `app.css`, `app.js`;
@@ -718,7 +979,7 @@ create and read add `401`.
 | `TokenServiceTest`      | no web layer: `TokenService` signs with a 32-byte test secret, `JwtConfig`'s decoder reads it back: `sub`, `roles` without `ROLE_`, `exp` in the future, HS256, `iss`, exactly 15 minutes, only five claims; another secret, an edited payload, another issuer, an expired token and a token without `exp` are rejected |
 | `JwtSecretTest`         | `secret` and a missing secret fail at startup, 32 characters start; dev secret 32+ in yaml, prod is `${CSS_JWT_SECRET}`, none in `application.yaml`; no dev secret and no `{noop}` in `src/main/java` |
 | `AuthFlowTest`          | whole app on PostgreSQL, real logins: token response and payload, one 401 for both bad logins, 400 for blanks, no password in the log; `/api/me`; dispatcher 403 and the row stays; manager 200 and the row is `COMPLETED`, the log names him and not the token; twice is 200 and settles once (Lab 6; it was 409); a `REQUESTED` order is 409; Lab 4 201 / 200 / 409 / 400 / 404 with a real token; `Bearer hello`, an edited role, an expired token, another issuer and Basic are 401; health, page, springdoc open; the contract lists 401 and 403 |
-| `CompleteMoveOrderTest` | the second lock without HTTP: `@PreAuthorize` stops a dispatcher and an anonymous caller before the method runs; a manager writes `COMPLETED`; the policy still refuses `REQUESTED`; `dev-data.sql` resets the demo order |
+| `CompleteMoveOrderTest` | the second lock without HTTP: `@PreAuthorize` stops a dispatcher and an anonymous caller before the method runs; a manager writes `COMPLETED`; the policy still refuses `REQUESTED`; the dev seed (`db/dev/afterMigrate.sql`) resets the demo order |
 | `MoveOrderControllerTest` | the Lab 4 slice, now with the chain and a dispatcher's `jwt()` on every call: 201, the 400s (service not called), 404, 409, 415, 500 as before; no token is 401, not 201 |
 | `MoveOrderApiTest`      | Lab 4 on PostgreSQL with a token: `Location` readable, 409 keeps one row, a 400 stores nothing       |
 | `DevProfileTest` / `ProdProfileTest` | dev: two users, one role each, `{bcrypt}` hashes that match; prod: secret from `CSS_JWT_SECRET`, no users, a login fails |
@@ -732,15 +993,15 @@ for `jdbc:postgresql` or `http://` finds nothing.
 | File                     | Holds                                                                                      |
 |--------------------------|--------------------------------------------------------------------------------------------|
 | `application.yaml`       | what every run shares: `server.port: ${PORT:8080}`, `spring.profiles.default: dev`, the error-leak settings, the log pattern with `correlationId=`, actuator exposure, `info`. No URL, no password |
-| `application-dev.yaml`   | the laptop: PostgreSQL `localhost:5432/css`, user and password `css` (classroom default); runs `db/schema.sql` and `db/dev-data.sql` on start; payment provider `http://localhost:9090`, timeout `2s`; the classroom JWT secret; the two dev users |
-| `application-prod.yaml`  | a server: `CSS_DB_URL`, `CSS_DB_USER`, `CSS_DB_PASSWORD`, `CSS_DOWNSTREAM_URL`, `CSS_JWT_SECRET` from the environment. No default secret, no users |
+| `application-dev.yaml`   | the laptop: PostgreSQL `localhost:5432/css`, user and password `css` (classroom default); Flyway reads `db/migration` and `db/dev` (the demo seed); payment provider and SMS gateway `http://localhost:9090`, timeouts `2s` and `1s`; the classroom JWT secret; the two dev users |
+| `application-prod.yaml`  | a server: `CSS_DB_URL`, `CSS_DB_USER`, `CSS_DB_PASSWORD`, `CSS_DOWNSTREAM_URL`, `CSS_NOTIFY_URL`, `CSS_JWT_SECRET` from the environment, and optionally `CSS_BOOTSTRAP_MANAGER` with `CSS_BOOTSTRAP_PASSWORD`. No default secret, no users |
 
 A plain `mvn spring-boot:run` uses `dev`. A server runs with `SPRING_PROFILES_ACTIVE=prod` and the
-five variables. The committed files never activate `prod`.
+six variables. The committed files never activate `prod`.
 
-There is no JPA and no migration tool in this project (Lab 3 is JDBC by design), so the shared yaml
-has no `ddl-auto`, `open-in-view` or migration keys. The table is still our hand-written `schema.sql`;
-`CREATE TABLE IF NOT EXISTS` lets the dev profile run it on every start.
+There is no JPA (Lab 3 is JDBC by design), so the yaml has no `ddl-auto` or `open-in-view`. The shared
+yaml has the Flyway keys (`locations`, `baseline-on-migrate`), the tariff (`app.pricing`) and the
+business time zone (`app.time-zone: Asia/Almaty`, the `Clock` bean every "today" comes from).
 
 ### The payment provider's address
 
@@ -791,10 +1052,10 @@ for a password. `PORT` is not set in this lab, so it is 8080 everywhere.
 
 ### Run it against PostgreSQL on the host
 
-PostgreSQL runs on the laptop with the classroom database `css` from Lab 3 (the table is already
-there from the dev runs; the prod profile does not create it, and this product has no Flyway: the
-schema is the hand-written `db/schema.sql`). Inside the container `localhost` is the container, so the
-database and the provider are `host.docker.internal`.
+PostgreSQL runs on the laptop with the classroom database `css` from Lab 3. Since midterm 2 the image
+migrates it itself (Flyway, V1..V5; an empty database works too) and never loads the dev demo data.
+Inside the container `localhost` is the container, so the database, the provider and the SMS gateway
+are `host.docker.internal`.
 
 ```bash
 docker build -t move-order-tracker:local .
@@ -808,6 +1069,8 @@ docker run --rm -p 8080:8080 --add-host=host.docker.internal:host-gateway \
   -e CSS_DB_PASSWORD=css \
   -e CSS_JWT_SECRET=<32+ characters, the dev secret is fine here> \
   -e CSS_DOWNSTREAM_URL=http://host.docker.internal:9090 \
+  -e CSS_NOTIFY_URL=http://host.docker.internal:9090 \
+  -e CSS_BOOTSTRAP_MANAGER=aruzhan -e CSS_BOOTSTRAP_PASSWORD=<12+ characters> \
   move-order-tracker:local
 ```
 
@@ -821,9 +1084,12 @@ docker run --rm -p 8080:8080 ^
   -e CSS_DB_PASSWORD=css ^
   -e CSS_JWT_SECRET=<32+ characters, the dev secret is fine here> ^
   -e CSS_DOWNSTREAM_URL=http://host.docker.internal:9090 ^
+  -e CSS_NOTIFY_URL=http://host.docker.internal:9090 ^
+  -e CSS_BOOTSTRAP_MANAGER=aruzhan -e CSS_BOOTSTRAP_PASSWORD=<12+ characters> ^
   move-order-tracker:local
 ```
 
+The prod profile has no dev users: sign in as the bootstrap manager, then add staff on the *Staff* tab.
 `APP_DOWNSTREAM_BASEURL=...` (the lecture's name) works as well: Spring binds it to
 `app.downstream.base-url` ahead of the yaml. On Linux, PostgreSQL must also listen on the Docker bridge
 (`listen_addresses` and a `pg_hba.conf` line for `172.16.0.0/12`); Docker Desktop needs nothing.
@@ -850,7 +1116,7 @@ HTTP/1.1 404
 has no password and no secret. Without `CSS_JWT_SECRET` the container stops at startup
 (`APPLICATION FAILED TO START ... app.jwt.secret must be at least 32 bytes`), and the value never was in git.
 
-### CI: GitHub Actions runs `mvn verify`
+### CI: GitHub Actions runs `mvn verify`, then starts the image
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml): on every push and every pull request, one job
 `verify` on `ubuntu-latest` with a PostgreSQL 16 service (`css` / `css` / `css`, health-checked with
@@ -859,47 +1125,63 @@ has no password and no secret. Without `CSS_JWT_SECRET` the container stops at s
 `permissions: contents: read`. The file stops at `verify`: no `package -DskipTests`, no deploy job, no
 deploy hook, no secret.
 
+Since midterm 2 a second job, `image`, runs **only after `verify` is green** (`needs: verify`): it builds
+the Docker image of that commit, starts it with `SPRING_PROFILES_ACTIVE=prod` and settings from `-e`
+only (a fresh PostgreSQL, a random JWT secret, a random bootstrap password masked in the log), and fails
+unless health is `UP`, the log says `Successfully applied 5 migrations`, the bootstrap manager gets a
+token and the dev user `nurlan` gets 401. That is continuous delivery up to "this exact image starts in
+prod mode"; pushing it to a registry and deploying are left out on purpose: there is no server to
+deploy to in this course.
+
 A green verify on commit `b6923d2` (job `verify`: PostgreSQL 16 service, `mvn -B -ntp verify`,
 `Tests run: 197, Failures: 0, Errors: 0`, `BUILD SUCCESS`):
 https://github.com/warfolame/corporate-dev/actions/runs/47518586492
 
 ### Freeze
 
-After local health was 200 and the Actions run was green, the project is frozen until the week 15
-defense: only a failing test, a boot error from a missing env var, the README, the diagram and the
-CHANGELOG may change. No new endpoint, no new table, no third role, no Kafka, Redis or second service.
+The Lab 6 freeze was lifted once, on the teacher's request to make the product bigger (see the
+CHANGELOG). After the midterm 2 build was green locally and in Actions, the project is frozen again until
+the week 15 defense: only a failing test, a boot error from a missing env var, the README, the diagram
+and the CHANGELOG may change. No new endpoint, no new migration, no third role, no Kafka, Redis or
+second service.
 
 ## Package diagram
 
 ```
-  static/ (index.html, app.css, app.js): the auth page, same process
-        |  POST /api/v1/auth/login, GET /api/me, /api/v1/move-orders..., Authorization: Bearer
+  static/ (index.html, app.css, app.js): the back office, same process, textContent only
+        |  POST /api/v1/auth/login, GET /api/me, /api/v2/..., Authorization: Bearer, X-Correlation-Id
         v
   [ handler.CorrelationFilter (HIGHEST_PRECEDENCE): one X-Correlation-Id, into the MDC ]
         |
-  [ filter chain: SecurityConfig  ->  401 / 403 written by handler.SecurityErrors ]
+  [ filter chain: SecurityConfig (URL rules)  ->  401 / 403 written by handler.SecurityErrors ]
         |
-  handler                      config                          persistence
-  MoveOrderController   ---->  Application                     MoveOrderJdbc  @Repository
-    POST/GET /api/v1/...       MoveOrderService  @Service  ->  (JdbcTemplate, ?, FOR UPDATE)
-    POST .../{id}/complete       @Transactional, @PreAuthorize      |
-  AuthController (login)  -->  TokenService (JwtEncoder)           |
-  MeController (/api/me)       JwtConfig, JwtProperties (yaml)     |
-  CreateMoveOrderRequest       UsersConfig (BCrypt, dev users)     |
-  LoginRequest, TokenResponse  SecurityConfig, Roles               |
-  MoveOrderResponse            MoveOrderRulesConfig  @Bean          |
-  ErrorBody, ApiErrorAdvice    DownstreamProperties  (yaml)        |
-  CorrelationFilter            PaymentsConfig @Bean --> client: PaymentsClient
-  SecurityErrors               RestClient, 2s timeout,    implements DepositPayments
-        |                      X-Correlation-Id    POST /settlements --> payment provider
-        v                             v                             v
-                                       domain
-          MoveOrderId  MoveOrderNumber  MoveOrderStatus  MoveOrderPolicy  MoveOrder
-          MoveOrderRule + TransitionRule, DepositRequiredRule (MoveOrderRuleChain)
-          DepositPayments (port: isDepositPaid, settle), DepositConfirmation, PaymentsUnavailable
-          DownstreamUnavailable, DownstreamRejected
-          DuplicateMoveOrder, MoveOrderNotFound, TransitionNotAllowed
+  handler                         config                               persistence
+  v2: OrdersV2Controller   ---->  MoveOrderService @Service  ------->  MoveOrderJdbc (FOR UPDATE)
+      QuotesV2Controller            @Transactional, @PreAuthorize      MoveOrderEventJdbc (history)
+      CrewsV2Controller    ---->  CrewService    @PreAuthorize  ---->  CrewJdbc (UNIQUE crew+day)
+      ReportsV2Controller  ---->  ReportService  @PreAuthorize  ---->  ReportJdbc (aggregates)
+      StaffV2Controller    ---->  StaffService   @PreAuthorize  ---->  StaffJdbc (BCrypt hashes)
+      *Request / *Response        StaffBootstrap (prod's first manager)
+  v1: MoveOrderController         CustomerNotifier  @TransactionalEventListener(AFTER_COMMIT)
+      (deprecated, headers by     BusinessConfig (PriceCalculator, Clock Asia/Almaty)
+       ApiVersionHeaders)         PricingProperties, DownstreamProperties, NotificationsProperties
+  AuthController, MeController    UsersConfig (dev users + app_user), TokenService, JwtConfig
+  ErrorBody, ApiErrorAdvice       PaymentsConfig, NotificationsConfig  @Bean: RestClient + timeout
+        |                                 |                                  |
+        |                         client: PaymentsClient  -- POST /settlements ------> payment provider
+        |                                 NotificationsClient -- POST /notifications -> SMS gateway
+        v                                 v                                  v
+                                           domain
+     MoveOrder, MoveOrderId, MoveOrderNumber, MoveOrderStatus, MoveOrderPolicy, rules (chain)
+     MoveDetails, Quote, QuoteLine, Tariff, PriceCalculator, Crew, CrewId, Booking, EventType, MoveOrderEvent
+     MoveOrderCard, MoveOrderSearch, ResultPage, ReportSummary, StaffMember, MoveOrderChanged
+     ports: DepositPayments, CustomerNotifications
+     errors: DuplicateMoveOrder, MoveOrderNotFound, TransitionNotAllowed, CrewBusy, CrewUnavailable,
+             CrewNotFound, DuplicateCrew, DuplicateStaff, StaffNotFound, InvalidInput,
+             DownstreamUnavailable, DownstreamRejected
                 (no Spring, no Spring Security, no JDBC, no HTTP, no jakarta.validation)
+
+  PostgreSQL, schema by Flyway: move_order, crew, crew_booking, move_order_event, app_user
 ```
 
 Arrows point **inward**: the outer packages use `domain`, and `domain` uses nothing else.
@@ -925,8 +1207,8 @@ CREATE DATABASE css OWNER css;
 Then:
 
 ```bash
-mvn -q verify          # compile + all tests; the storage tests drop and re-create move_order
-mvn spring-boot:run    # dev profile: creates the table if missing, serves on port 8080
+mvn -q verify          # compile + all tests; tests empty the tables (Flyway made them) before each case
+mvn spring-boot:run    # dev profile: Flyway migrates, the demo data is reset, serves on port 8080
 ```
 
 Completing an order also needs the payment provider on port 9090 (see [Try it](#try-it)); without it
@@ -934,7 +1216,8 @@ the answer is 503. The container: see [Delivery](#delivery-lab-6).
 
 | URL                                         | What                         |
 |---------------------------------------------|------------------------------|
-| http://localhost:8080/                      | the auth page (dev users: `aliya` / `dispatcher-dev`, `nurlan` / `manager-dev`) |
+| http://localhost:8080/                      | the back office (dev users: `aliya` / `dispatcher-dev`, `nurlan` / `manager-dev`) |
+| http://localhost:8080/api/v2/move-orders    | API v2 (see [Midterm 2](#api-v2-and-what-happens-to-v1)) |
 | http://localhost:8080/swagger-ui.html       | the API, clickable           |
 | http://localhost:8080/v3/api-docs           | the OpenAPI spec             |
 | http://localhost:8080/actuator/health       | `{"status":"UP"}`            |

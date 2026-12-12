@@ -4,6 +4,8 @@ import io.github.warfolame.moveorder.client.PaymentsClient;
 import io.github.warfolame.moveorder.domain.DepositConfirmation;
 import io.github.warfolame.moveorder.domain.DepositPayments;
 import io.github.warfolame.moveorder.handler.CorrelationFilter;
+import java.net.URI;
+import java.time.Duration;
 import org.slf4j.MDC;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -40,11 +42,16 @@ public class PaymentsConfig {
      * outbound call. The timeout test calls this with {@code RestClient.builder()} and 200ms, without Spring.
      */
     public static RestClient downstream(RestClient.Builder builder, DownstreamProperties props) {
+        return downstream(builder, props.baseUrl(), props.timeout());
+    }
+
+    /** The same client shape for any system we call: base URL, one timeout, the correlation id. */
+    public static RestClient downstream(RestClient.Builder builder, URI baseUrl, Duration timeout) {
         var factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(props.timeout());
-        factory.setReadTimeout(props.timeout());
+        factory.setConnectTimeout(timeout);
+        factory.setReadTimeout(timeout);
         return builder
-                .baseUrl(props.baseUrl().toString())
+                .baseUrl(baseUrl.toString())
                 .requestFactory(factory)
                 .requestInterceptor((request, body, execution) -> {
                     String id = MDC.get(CorrelationFilter.MDC_KEY);

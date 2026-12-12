@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
+import io.github.warfolame.moveorder.TestDatabase;
 import io.github.warfolame.moveorder.config.Application;
 import io.github.warfolame.moveorder.config.TokenService;
 import io.github.warfolame.moveorder.domain.DepositPayments;
@@ -24,10 +25,7 @@ import io.github.warfolame.moveorder.domain.MoveOrderId;
 import io.github.warfolame.moveorder.domain.MoveOrderNumber;
 import io.github.warfolame.moveorder.domain.MoveOrderStatus;
 import io.github.warfolame.moveorder.persistence.MoveOrderJdbc;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
@@ -84,9 +82,8 @@ class AuthFlowTest {
     private MoveOrder inProgress;
 
     @BeforeEach
-    void cleanDatabase() throws IOException {
-        jdbc.execute("DROP TABLE IF EXISTS move_order");
-        jdbc.execute(Files.readString(Path.of("src/main/resources/db/schema.sql")));
+    void cleanDatabase() {
+        TestDatabase.clean(jdbc);
         inProgress = MoveOrder.requested(MoveOrderId.newId(), new MoveOrderNumber("MO-2026-0042"),
                         "2-room flat: Abay 10 -> Dostyk 5")
                 .payDeposit()

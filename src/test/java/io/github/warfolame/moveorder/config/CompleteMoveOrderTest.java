@@ -6,6 +6,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import io.github.warfolame.moveorder.TestDatabase;
 import io.github.warfolame.moveorder.domain.DepositPayments;
 import io.github.warfolame.moveorder.domain.DownstreamRejected;
 import io.github.warfolame.moveorder.domain.DownstreamUnavailable;
@@ -59,9 +60,8 @@ class CompleteMoveOrderTest {
             .withStatus(MoveOrderStatus.IN_PROGRESS);
 
     @BeforeEach
-    void cleanDatabase() throws IOException {
-        jdbc.execute("DROP TABLE IF EXISTS move_order");
-        jdbc.execute(Files.readString(Path.of("src/main/resources/db/schema.sql")));
+    void cleanDatabase() {
+        TestDatabase.clean(jdbc);
         orders.insert(inProgress);
     }
 
@@ -149,11 +149,11 @@ class CompleteMoveOrderTest {
         assertThrows(MoveOrderNotFound.class, () -> service.complete(MoveOrderId.newId(), "nurlan"));
     }
 
-    /** dev-data.sql: one IN_PROGRESS demo order for the auth page, reset on every run of the script. */
+    /** db/dev/afterMigrate.sql, run by Flyway after every migrate in dev: the demo orders are reset on every start. */
     @Test
     @WithMockUser(username = "nurlan", roles = Roles.MANAGER)
     void theDevDemoOrderIsBackInProgressAfterEveryStart() throws IOException {
-        String seed = Files.readString(Path.of("src/main/resources/db/dev-data.sql"));
+        String seed = Files.readString(Path.of("src/main/resources/db/dev/afterMigrate.sql"));
         MoveOrderId demo = new MoveOrderId(java.util.UUID.fromString("5eed0001-2026-4000-8000-000000000001"));
 
         jdbc.execute(seed);

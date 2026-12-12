@@ -7,12 +7,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import io.github.warfolame.moveorder.TestDatabase;
 import io.github.warfolame.moveorder.config.Application;
 import io.github.warfolame.moveorder.domain.MoveOrderNumber;
 import io.github.warfolame.moveorder.persistence.MoveOrderJdbc;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -53,9 +51,8 @@ class MoveOrderApiTest {
     }
 
     @BeforeEach
-    void cleanDatabase() throws IOException {
-        jdbc.execute("DROP TABLE IF EXISTS move_order");
-        jdbc.execute(Files.readString(Path.of("src/main/resources/db/schema.sql")));
+    void cleanDatabase() {
+        TestDatabase.clean(jdbc);
     }
 
     @Test

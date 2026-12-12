@@ -83,7 +83,7 @@ class CorrelationFilterTest {
 
     @Test
     void aCleanHeaderComesBackOnASuccess() throws Exception {
-        when(service.register(any(), any(), anyString())).thenAnswer(call -> MoveOrder.requested(
+        when(service.register(any(), any(), anyString(), anyString())).thenAnswer(call -> MoveOrder.requested(
                 call.getArgument(0), call.getArgument(1), call.getArgument(2)));
 
         mvc.perform(post(PATH).with(DISPATCHER).header(HEADER, "move-4421")

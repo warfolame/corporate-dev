@@ -93,7 +93,7 @@ class MoveOrderControllerTest {
 
     @Test
     void validBodyIs201WithLocationOfTheNewId() throws Exception {
-        when(service.register(any(), any(), any())).thenAnswer(call -> MoveOrder.requested(
+        when(service.register(any(), any(), any(), any())).thenAnswer(call -> MoveOrder.requested(
                 call.getArgument(0), call.getArgument(1), call.getArgument(2)));
 
         MvcResult result = perform(post(PATH).contentType(MediaType.APPLICATION_JSON)
@@ -105,7 +105,7 @@ class MoveOrderControllerTest {
                 .andReturn();
 
         ArgumentCaptor<MoveOrderId> id = ArgumentCaptor.forClass(MoveOrderId.class);
-        verify(service).register(id.capture(), eq(number), eq("2-room flat: Abay 10 -> Dostyk 5"));
+        verify(service).register(id.capture(), eq(number), eq("2-room flat: Abay 10 -> Dostyk 5"), eq("aliya"));
         String newId = id.getValue().value().toString();
         header().string("Location", endsWith(PATH + "/" + newId)).match(result);
         jsonPath("$.id").value(newId).match(result);
@@ -133,7 +133,7 @@ class MoveOrderControllerTest {
 
     @Test
     void titleOfExactly120Is201() throws Exception {
-        when(service.register(any(), any(), any())).thenAnswer(call -> MoveOrder.requested(
+        when(service.register(any(), any(), any(), any())).thenAnswer(call -> MoveOrder.requested(
                 call.getArgument(0), call.getArgument(1), call.getArgument(2)));
         String title = "x".repeat(120);
 
@@ -146,7 +146,7 @@ class MoveOrderControllerTest {
 
     @Test
     void duplicateBusinessKeyIs409() throws Exception {
-        when(service.register(any(), any(), any())).thenThrow(new DuplicateMoveOrder(number, null));
+        when(service.register(any(), any(), any(), any())).thenThrow(new DuplicateMoveOrder(number, null));
 
         perform(post(PATH).contentType(MediaType.APPLICATION_JSON).content(body("MO-2026-0042", "Again")))
                 .andExpect(status().isConflict())

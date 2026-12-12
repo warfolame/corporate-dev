@@ -26,14 +26,19 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 /**
- * HTTP adapter for move orders: create, read, and the locked status change {@code complete}.
+ * API v1 for move orders: create, read, and the locked status change {@code complete}. The Lab 4-6
+ * contract, kept exactly as it was for old clients: same paths, same flat JSON, same codes. Since
+ * the midterm every answer also says {@code Deprecation} and {@code Sunset} and links to API v2
+ * ({@link ApiVersionHeaders}). New features exist only in v2.
+ *
+ * <p>HTTP adapter for move orders: create, read, and the locked status change {@code complete}.
  * It picks the status code; the rules and the storage stay in {@link MoveOrderService}.
  * Failures are turned into {@link ErrorBody} by {@link ApiErrorAdvice}; a missing token (401)
  * or a wrong role (403) is stopped by the filter chain before this class runs.
  */
 @RestController
 @RequestMapping("/api/v1/move-orders")
-@Tag(name = "Move orders")
+@Tag(name = "v1 · Move orders (deprecated: use v2)")
 @SecurityRequirement(name = OpenApiConfig.BEARER)
 public class MoveOrderController {
 
@@ -44,7 +49,7 @@ public class MoveOrderController {
     }
 
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(summary = "Register a new move order in status REQUESTED")
+    @Operation(summary = "Register a new move order in status REQUESTED", deprecated = true)
     @ApiResponse(responseCode = "201", description = "Created. Location is the GET for the new id",
             headers = @Header(name = "Location", description = "URL of the new move order"),
             content = @Content(schema = @Schema(implementation = MoveOrderResponse.class)))
@@ -56,9 +61,10 @@ public class MoveOrderController {
             content = @Content(schema = @Schema(implementation = ErrorBody.class)))
     @ApiResponse(responseCode = "415", description = "UNSUPPORTED: Content-Type is not application/json",
             content = @Content(schema = @Schema(implementation = ErrorBody.class)))
-    public ResponseEntity<MoveOrderResponse> create(@Valid @RequestBody CreateMoveOrderRequest request) {
+    public ResponseEntity<MoveOrderResponse> create(@Valid @RequestBody CreateMoveOrderRequest request,
+                                                    Authentication authentication) {
         MoveOrder order = service.register(
-                MoveOrderId.newId(), new MoveOrderNumber(request.businessKey()), request.title());
+                MoveOrderId.newId(), new MoveOrderNumber(request.businessKey()), request.title(), authentication.getName());
 
         URI location = ServletUriComponentsBuilder.fromCurrentRequestUri()
                 .path("/{id}")
@@ -68,7 +74,7 @@ public class MoveOrderController {
     }
 
     @GetMapping("/{id}")
-    @Operation(summary = "Read one move order by its id (the UUID, not the business key)")
+    @Operation(summary = "Read one move order by its id (the UUID, not the business key)", deprecated = true)
     @ApiResponse(responseCode = "200", description = "Found",
             content = @Content(schema = @Schema(implementation = MoveOrderResponse.class)))
     @ApiResponse(responseCode = "400", description = "VALIDATION: id is not a UUID",
@@ -87,7 +93,7 @@ public class MoveOrderController {
      * Since Lab 6 it settles the order with the payment provider first: no settlement, no COMPLETED.
      */
     @PostMapping("/{id}/complete")
-    @Operation(summary = "Complete a move order: IN_PROGRESS -> COMPLETED. MANAGER only")
+    @Operation(summary = "Complete a move order: IN_PROGRESS -> COMPLETED. MANAGER only", deprecated = true)
     @ApiResponse(responseCode = "200", description = "Completed and settled with the payment provider, or already COMPLETED"
             + " (then the provider is not called again). The body shows status COMPLETED",
             content = @Content(schema = @Schema(implementation = MoveOrderResponse.class)))

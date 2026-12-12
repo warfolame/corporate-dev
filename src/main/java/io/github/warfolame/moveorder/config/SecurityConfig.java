@@ -55,10 +55,15 @@ public class SecurityConfig {
                         .requestMatchers(GET, PAGE).permitAll()
                         // 4. the contract
                         .requestMatchers(GET, SPRINGDOC).permitAll()
-                        // 5. the locked verb: the senior role only. Narrow rule before the wide one
+                        // 5. the locked verb: the senior role only. Narrow rules before the wide ones
                         .requestMatchers(POST, "/api/v1/move-orders/*/complete").hasRole(Roles.MANAGER)
-                        // 6. create and read move orders: either role
-                        .requestMatchers("/api/v1/**").hasAnyRole(Roles.DISPATCHER, Roles.MANAGER)
+                        .requestMatchers(POST, "/api/v2/move-orders/*/complete").hasRole(Roles.MANAGER)
+                        // 5b. the manager's screens: money, staff, adding or retiring a crew
+                        .requestMatchers("/api/v2/reports/**").hasRole(Roles.MANAGER)
+                        .requestMatchers("/api/v2/staff", "/api/v2/staff/**").hasRole(Roles.MANAGER)
+                        .requestMatchers(POST, "/api/v2/crews", "/api/v2/crews/**").hasRole(Roles.MANAGER)
+                        // 6. everything else of both API versions: either role
+                        .requestMatchers("/api/v1/**", "/api/v2/**").hasAnyRole(Roles.DISPATCHER, Roles.MANAGER)
                         // who am I: either role
                         .requestMatchers(GET, "/api/me").hasAnyRole(Roles.DISPATCHER, Roles.MANAGER)
                         // 7. everything else (POST /actuator/shutdown, /internal/...): nobody

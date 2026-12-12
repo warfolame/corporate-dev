@@ -21,7 +21,7 @@ class MoveOrderJdbcStatusTest {
 
     @ParameterizedTest(name = "status \"{0}\" from the database is rejected")
     @NullAndEmptySource
-    @ValueSource(strings = {"LOST", "requested", "CANCELLED"})
+    @ValueSource(strings = {"LOST", "requested", "ARCHIVED"})
     void unknownColumnTextThrows(String column) {
         assertThrows(IllegalStateException.class, () -> MoveOrderJdbc.toStatus(column));
     }

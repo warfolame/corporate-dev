@@ -1,5 +1,6 @@
 package io.github.warfolame.moveorder.domain;
 
+import static io.github.warfolame.moveorder.domain.MoveOrderStatus.CANCELLED;
 import static io.github.warfolame.moveorder.domain.MoveOrderStatus.COMPLETED;
 import static io.github.warfolame.moveorder.domain.MoveOrderStatus.IN_PROGRESS;
 import static io.github.warfolame.moveorder.domain.MoveOrderStatus.REQUESTED;
@@ -16,10 +17,11 @@ public final class MoveOrderPolicy {
 
     /** For each status: the statuses an order may move to next. Anything else is forbidden. */
     private static final Map<MoveOrderStatus, Set<MoveOrderStatus>> ALLOWED = Map.of(
-            REQUESTED, Set.of(SCHEDULED),
-            SCHEDULED, Set.of(IN_PROGRESS),
+            REQUESTED, Set.of(SCHEDULED, CANCELLED),
+            SCHEDULED, Set.of(IN_PROGRESS, CANCELLED),
             IN_PROGRESS, Set.of(COMPLETED),
-            COMPLETED, Set.of());
+            COMPLETED, Set.of(),
+            CANCELLED, Set.of());
 
     /**
      * Moves an order from one status to another.

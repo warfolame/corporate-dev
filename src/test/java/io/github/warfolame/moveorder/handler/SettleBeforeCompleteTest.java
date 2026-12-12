@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
+import io.github.warfolame.moveorder.TestDatabase;
 import io.github.warfolame.moveorder.client.FakeProvider;
 import io.github.warfolame.moveorder.config.Application;
 import io.github.warfolame.moveorder.domain.MoveOrder;
@@ -19,8 +20,6 @@ import io.github.warfolame.moveorder.domain.MoveOrderStatus;
 import io.github.warfolame.moveorder.persistence.MoveOrderJdbc;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -79,8 +78,7 @@ class SettleBeforeCompleteTest {
     @BeforeEach
     void cleanDatabaseAndProvider() throws IOException {
         PROVIDER.reset();
-        jdbc.execute("DROP TABLE IF EXISTS move_order");
-        jdbc.execute(Files.readString(Path.of("src/main/resources/db/schema.sql")));
+        TestDatabase.clean(jdbc);
         inProgress = MoveOrder.requested(MoveOrderId.newId(), new MoveOrderNumber("MO-2026-0042"), TITLE)
                 .payDeposit()
                 .withStatus(MoveOrderStatus.IN_PROGRESS);

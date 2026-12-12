@@ -1,10 +1,18 @@
 package io.github.warfolame.moveorder.handler;
 
+import io.github.warfolame.moveorder.domain.CrewBusy;
+import io.github.warfolame.moveorder.domain.CrewNotFound;
+import io.github.warfolame.moveorder.domain.CrewUnavailable;
 import io.github.warfolame.moveorder.domain.DownstreamRejected;
 import io.github.warfolame.moveorder.domain.DownstreamUnavailable;
+import io.github.warfolame.moveorder.domain.DuplicateCrew;
 import io.github.warfolame.moveorder.domain.DuplicateMoveOrder;
+import io.github.warfolame.moveorder.domain.DuplicateStaff;
+import io.github.warfolame.moveorder.domain.InvalidInput;
 import io.github.warfolame.moveorder.domain.MoveOrderNotFound;
+import io.github.warfolame.moveorder.domain.StaffNotFound;
 import io.github.warfolame.moveorder.domain.TransitionNotAllowed;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,6 +32,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 /**
  * The one place that turns exceptions from controllers into HTTP status codes and an {@link ErrorBody}.
  * Domain exceptions know nothing about HTTP; only this class knows 400, 401, 403, 404, 409, 422 and 503.
+ * It answers API v1 and API v2 alike.
  * The 401 and 403 of the filter chain never reach a controller: {@link SecurityErrors} writes those.
  * The {@code correlationId} of every body is the one {@link CorrelationFilter} chose; this class mints none.
  */
@@ -45,10 +54,20 @@ public class ApiErrorAdvice {
         return error(HttpStatus.BAD_REQUEST, "VALIDATION", message);
     }
 
-    /** The path id does not parse as a UUID. 404 stays for a UUID that parses and is missing. */
+    /**
+     * A path or query value does not parse: an id that is not a UUID, an unknown status, a bad date.
+     * 404 stays for a UUID that parses and is missing.
+     */
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     ResponseEntity<ErrorBody> notAUuid(MethodArgumentTypeMismatchException e) {
-        return error(HttpStatus.BAD_REQUEST, "VALIDATION", e.getName() + " must be a UUID");
+        String rule = e.getRequiredType() == UUID.class ? " must be a UUID" : " has an invalid value";
+        return error(HttpStatus.BAD_REQUEST, "VALIDATION", e.getName() + rule);
+    }
+
+    /** Well-formed, but impossible: a move date in the past, a short password, a page size of 500. */
+    @ExceptionHandler(InvalidInput.class)
+    ResponseEntity<ErrorBody> invalidInput(InvalidInput e) {
+        return error(HttpStatus.BAD_REQUEST, "VALIDATION", e.getMessage());
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
@@ -61,9 +80,21 @@ public class ApiErrorAdvice {
         return error(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED", "Content-Type must be application/json");
     }
 
-    @ExceptionHandler(MoveOrderNotFound.class)
-    ResponseEntity<ErrorBody> notFound(MoveOrderNotFound e) {
+    @ExceptionHandler({MoveOrderNotFound.class, CrewNotFound.class, StaffNotFound.class})
+    ResponseEntity<ErrorBody> notFound(RuntimeException e) {
         return error(HttpStatus.NOT_FOUND, "NOT_FOUND", e.getMessage());
+    }
+
+    /** The crew already has a move that day: the UNIQUE (crew, day) refused the second booking. */
+    @ExceptionHandler(CrewBusy.class)
+    ResponseEntity<ErrorBody> crewBusy(CrewBusy e) {
+        return error(HttpStatus.CONFLICT, "CREW_BUSY", e.getMessage());
+    }
+
+    /** The crew is off the road, or too small for the move. The order does not change. */
+    @ExceptionHandler(CrewUnavailable.class)
+    ResponseEntity<ErrorBody> crewUnavailable(CrewUnavailable e) {
+        return error(HttpStatus.CONFLICT, "CREW_UNAVAILABLE", e.getMessage());
     }
 
     /** The status table or the deposit rule refuses the change, e.g. REQUESTED -> COMPLETED. The row stays. */
@@ -104,8 +135,8 @@ public class ApiErrorAdvice {
     }
 
     /** The Lab 3 duplicate, now visible to the caller. The first order stays stored. */
-    @ExceptionHandler(DuplicateMoveOrder.class)
-    ResponseEntity<ErrorBody> duplicate(DuplicateMoveOrder e) {
+    @ExceptionHandler({DuplicateMoveOrder.class, DuplicateCrew.class, DuplicateStaff.class})
+    ResponseEntity<ErrorBody> duplicate(RuntimeException e) {
         return error(HttpStatus.CONFLICT, "DUPLICATE", e.getMessage());
     }
 

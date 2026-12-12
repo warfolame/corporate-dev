@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Move Order Tracker · Sign in</title>
-  <meta name="description" content="Move Order Tracker: sign in as a dispatcher or a manager, read and register move orders, complete a move.">
+  <title>Move Order Tracker · Back office</title>
+  <meta name="description" content="Move Order Tracker: the back office of a moving company. Orders, prices, crews, payments and reports for dispatchers and managers.">
   <!-- inline icon: the browser does not ask the API for /favicon.ico -->
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M7 11h11v10H7zM18 14h4l3 3v4h-7z' fill='white'/%3E%3Ccircle cx='11' cy='22' r='2.2' fill='%23c2410c' stroke='white' stroke-width='1.4'/%3E%3Ccircle cx='21.5' cy='22' r='2.2' fill='%23c2410c' stroke='white' stroke-width='1.4'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="app.css">
@@ -21,152 +21,326 @@
       </svg>
       <div>
         <p class="brand__name">Move Order Tracker</p>
-        <p class="brand__tag">Move orders of a moving company · CSS-3008 Lab 5</p>
+        <p class="brand__tag">Back office of a moving company · CSS-3008</p>
       </div>
     </div>
-    <div class="session-pill" id="session-pill" hidden>
-      <span class="dot" aria-hidden="true"></span>
-      <span id="pill-text"></span>
+    <div class="session" id="session" hidden>
+      <span class="session-pill">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="pill-user"></span>
+        <span class="chip chip--role" id="pill-role"></span>
+        <span class="session-pill__time" id="pill-time" title="Time until the token expires"></span>
+      </span>
+      <button type="button" class="btn btn--small" id="logout-button">Log out</button>
     </div>
   </div>
 </header>
 
-<main class="wrap">
+<!-- ======================================================== signed out -->
+<main class="wrap" id="signed-out">
   <section class="intro" aria-labelledby="intro-title">
-    <h1 id="intro-title">Who is calling, and may they?</h1>
+    <h1 id="intro-title">Orders, crews and payments of a moving company</h1>
     <p class="lead">
-      Sign in once with a password, get a 15-minute token, and every call to the move order API
-      carries it as <code>Authorization: Bearer</code>. No token is <strong>401</strong>.
-      A token whose role may not do the action is <strong>403</strong>.
+      A dispatcher takes the order and the price, records the deposit and books a crew for a day.
+      The crew starts the move. A manager completes it: the payment provider settles the money first,
+      and only then the order is <code>COMPLETED</code>.
     </p>
-    <div class="roles">
-      <article class="role">
-        <p class="role__name"><span class="chip chip--role">DISPATCHER</span> junior role</p>
-        <p>Registers move orders and reads them. Completing one is <strong>403</strong>: the order does not change.</p>
-      </article>
-      <article class="role">
-        <p class="role__name"><span class="chip chip--role chip--senior">MANAGER</span> senior role</p>
-        <p>Everything a dispatcher does, and <strong>completes</strong> a move: <code>IN_PROGRESS → COMPLETED</code>. The customer is billed, the crew is paid.</p>
-      </article>
-    </div>
   </section>
 
-  <div class="grid">
-    <div class="col">
-      <!-- signed out: the login form -->
-      <section class="card" id="login-card" aria-labelledby="login-title">
-        <h2 id="login-title">Sign in</h2>
-        <!-- method=post: even without JavaScript the password never lands in a URL -->
-        <form id="login-form" method="post" action="/" autocomplete="on" novalidate>
-          <label for="username">Username</label>
-          <input id="username" name="username" type="text" autocomplete="username" spellcheck="false" required>
-          <label for="password">Password</label>
-          <input id="password" name="password" type="password" autocomplete="current-password" required>
-          <button type="submit" class="btn btn--primary" id="login-button">Sign in</button>
-          <p class="hint"><code>POST /api/v1/auth/login</code> · <code>Content-Type: application/json</code></p>
-        </form>
-        <div class="outcome" id="login-outcome" aria-live="polite" hidden></div>
-      </section>
+  <div class="grid grid--login">
+    <section class="card" id="login-card" aria-labelledby="login-title">
+      <h2 id="login-title">Sign in</h2>
+      <!-- method=post: even without JavaScript the password never lands in a URL -->
+      <form id="login-form" method="post" action="/" autocomplete="on" novalidate>
+        <label for="username">Username</label>
+        <input id="username" name="username" type="text" autocomplete="username" spellcheck="false" required>
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit" class="btn btn--primary" id="login-button">Sign in</button>
+        <p class="hint"><code>POST /api/v1/auth/login</code> → a 15-minute token, kept in memory only</p>
+      </form>
+      <div class="outcome" id="login-outcome" aria-live="polite" hidden></div>
+    </section>
 
-      <!-- signed in: who you are, from GET /api/me -->
-      <section class="card" id="session-card" aria-labelledby="session-title" hidden>
-        <h2 id="session-title">Signed in</h2>
-        <dl class="facts">
-          <div><dt>Username</dt><dd id="me-username"></dd></div>
-          <div><dt>Role</dt><dd id="me-role"></dd></div>
-          <div><dt>Token lifetime</dt><dd id="me-expires"></dd></div>
-          <div><dt>Time left</dt><dd id="me-countdown"></dd></div>
-        </dl>
-        <p class="hint">
-          Name and role come from <code>GET /api/me</code>, which reads the checked token.
-          The token itself is kept in a JavaScript variable only: not in the URL, not in
-          <code>localStorage</code>, not on this page.
-        </p>
-        <button type="button" class="btn" id="logout-button">Log out</button>
-      </section>
-
-      <section class="card card--dev" aria-labelledby="dev-title">
-        <h2 id="dev-title">Dev users <span class="chip chip--warn">dev profile only</span></h2>
-        <p class="hint">Classroom users from <code>application-dev.yaml</code>. Stored as BCrypt hashes. Production has none.</p>
-        <table class="users">
-          <thead><tr><th scope="col">Username</th><th scope="col">Password</th><th scope="col">Role</th><th scope="col"><span class="sr-only">Fill in</span></th></tr></thead>
-          <tbody>
-          <tr>
-            <td><code>aliya</code></td><td><code>dispatcher-dev</code></td><td>DISPATCHER</td>
-            <td><button type="button" class="btn btn--small" data-fill="aliya" data-password="dispatcher-dev">Use</button></td>
-          </tr>
-          <tr>
-            <td><code>nurlan</code></td><td><code>manager-dev</code></td><td>MANAGER</td>
-            <td><button type="button" class="btn btn--small" data-fill="nurlan" data-password="manager-dev">Use</button></td>
-          </tr>
-          </tbody>
-        </table>
-      </section>
-    </div>
-
-    <div class="col">
-      <!-- the allowed call -->
-      <section class="card" aria-labelledby="orders-title">
-        <h2 id="orders-title">Move order <span class="chip">DISPATCHER · MANAGER</span></h2>
-
-        <form id="read-form" class="row-form" novalidate>
-          <label for="order-id">Order id (the UUID)</label>
-          <div class="row">
-            <input id="order-id" name="id" type="text" spellcheck="false" autocomplete="off" required>
-            <button type="submit" class="btn btn--primary">Read</button>
-          </div>
-          <p class="hint">
-            <code>GET /api/v1/move-orders/{id}</code> ·
-            <button type="button" class="link" id="use-demo">use the dev demo order MO-2026-0001</button>
-            (back to <code>IN_PROGRESS</code> on every start)
-          </p>
-        </form>
-
-        <details class="register" id="register-details">
-          <summary>Register a new move order</summary>
-          <form id="create-form" novalidate>
-            <label for="business-key">Business key</label>
-            <input id="business-key" name="businessKey" type="text" spellcheck="false" autocomplete="off">
-            <label for="title">Title</label>
-            <input id="title" name="title" type="text" maxlength="200" value="2-room flat: Abay 10 -> Dostyk 5">
-            <button type="submit" class="btn btn--primary">Register</button>
-            <p class="hint"><code>POST /api/v1/move-orders</code> · a new order starts in <code>REQUESTED</code></p>
-          </form>
-        </details>
-
-        <div class="outcome" id="order-outcome" aria-live="polite" hidden></div>
-      </section>
-
-      <!-- the locked action -->
-      <section class="card card--locked" aria-labelledby="complete-title">
-        <h2 id="complete-title">Complete the move <span class="chip chip--senior">MANAGER only</span></h2>
-        <p>
-          Closes the order and bills the customer: <code>IN_PROGRESS → COMPLETED</code>.
-          The payment provider settles it first; if it does not answer, the answer is <strong>503</strong>
-          and the order stays <code>IN_PROGRESS</code>.
-          A dispatcher gets <strong>403</strong> and the order stays as it is.
-          Who completed it is the token's user, never a name from the request.
-        </p>
-        <div class="row">
-          <code class="target" id="complete-target">no order selected</code>
-          <button type="button" class="btn btn--danger" id="complete-button">Complete</button>
-        </div>
-        <p class="hint"><code>POST /api/v1/move-orders/{id}/complete</code> · uses the order id above</p>
-        <div class="outcome" id="complete-outcome" aria-live="polite" hidden></div>
-      </section>
-
-      <section class="card" aria-labelledby="log-title">
-        <h2 id="log-title">Requests from this page</h2>
-        <p class="hint">Every call sends <code>X-Correlation-Id</code>. The token is never shown, only whether one was sent.</p>
-        <ol class="log" id="request-log"></ol>
-      </section>
-    </div>
+    <section class="card card--dev" aria-labelledby="dev-title">
+      <h2 id="dev-title">Dev users <span class="chip chip--warn">dev profile only</span></h2>
+      <p class="hint">Classroom users from <code>application-dev.yaml</code>, stored as BCrypt hashes.
+        Production has none: its first manager comes from <code>CSS_BOOTSTRAP_MANAGER</code>, and the
+        manager adds the staff.</p>
+      <table class="table">
+        <thead><tr><th scope="col">Username</th><th scope="col">Password</th><th scope="col">Role</th><th scope="col"><span class="sr-only">Fill in</span></th></tr></thead>
+        <tbody>
+        <tr>
+          <td><code>aliya</code></td><td><code>dispatcher-dev</code></td><td>DISPATCHER</td>
+          <td><button type="button" class="btn btn--small" data-fill="aliya" data-password="dispatcher-dev">Use</button></td>
+        </tr>
+        <tr>
+          <td><code>nurlan</code></td><td><code>manager-dev</code></td><td>MANAGER</td>
+          <td><button type="button" class="btn btn--small" data-fill="nurlan" data-password="manager-dev">Use</button></td>
+        </tr>
+        </tbody>
+      </table>
+      <div class="roles">
+        <p><span class="chip chip--role">DISPATCHER</span> orders, prices, deposits, crews' days, start, cancel.</p>
+        <p><span class="chip chip--role chip--senior">MANAGER</span> all of that, and <strong>complete</strong>
+          (settle the money), add crews and staff, see the report.</p>
+      </div>
+    </section>
   </div>
 </main>
 
+<!-- ======================================================== signed in -->
+<div class="wrap" id="signed-in" hidden>
+  <nav class="tabs" aria-label="Sections">
+    <button type="button" class="tab" data-view="orders" aria-current="page">Orders</button>
+    <button type="button" class="tab" data-view="new">New order</button>
+    <button type="button" class="tab" data-view="crews">Crews</button>
+    <button type="button" class="tab manager-only" data-view="reports">Reports</button>
+    <button type="button" class="tab manager-only" data-view="staff">Staff</button>
+  </nav>
+
+  <!-- ---------------------------------------------------- orders -->
+  <section class="view" id="view-orders" aria-labelledby="orders-title">
+    <div class="split">
+      <div class="card card--list">
+        <div class="card__head">
+          <h2 id="orders-title">Orders</h2>
+          <button type="button" class="btn btn--small" id="orders-refresh">Refresh</button>
+        </div>
+        <div class="filters" role="group" aria-label="Filter by status">
+          <button type="button" class="filter" data-status="" aria-pressed="true">All</button>
+          <button type="button" class="filter" data-status="REQUESTED" aria-pressed="false">Requested</button>
+          <button type="button" class="filter" data-status="SCHEDULED" aria-pressed="false">Scheduled</button>
+          <button type="button" class="filter" data-status="IN_PROGRESS" aria-pressed="false">In progress</button>
+          <button type="button" class="filter" data-status="COMPLETED" aria-pressed="false">Completed</button>
+          <button type="button" class="filter" data-status="CANCELLED" aria-pressed="false">Cancelled</button>
+        </div>
+        <form id="search-form" class="search" role="search" novalidate>
+          <label for="search" class="sr-only">Search by number, title or customer</label>
+          <input id="search" type="search" placeholder="Search: number, title or customer" autocomplete="off">
+          <button type="submit" class="btn btn--small">Search</button>
+        </form>
+        <div class="table-wrap">
+          <table class="table table--orders">
+            <thead>
+            <tr>
+              <th scope="col">Number</th>
+              <th scope="col">Customer</th>
+              <th scope="col">Move</th>
+              <th scope="col" class="num">Price, KZT</th>
+              <th scope="col">Crew · day</th>
+              <th scope="col">Status</th>
+            </tr>
+            </thead>
+            <tbody id="orders-body"></tbody>
+          </table>
+        </div>
+        <p class="empty" id="orders-empty" hidden>No orders match.</p>
+        <div class="pager">
+          <button type="button" class="btn btn--small" id="page-prev">← Previous</button>
+          <span id="page-info" class="hint"></span>
+          <button type="button" class="btn btn--small" id="page-next">Next →</button>
+        </div>
+        <p class="hint"><code>GET /api/v2/move-orders?status=&amp;q=&amp;page=</code> · phones are masked in the list</p>
+      </div>
+
+      <aside class="card card--detail" id="order-panel" aria-labelledby="detail-title">
+        <p class="empty" id="detail-empty">Pick an order on the left.</p>
+        <div id="detail" hidden>
+          <div class="card__head">
+            <h2 id="detail-title"></h2>
+            <span class="badge" id="detail-status"></span>
+          </div>
+          <p class="detail__title" id="detail-name"></p>
+          <dl class="facts" id="detail-facts"></dl>
+
+          <div class="actions" id="detail-actions"></div>
+          <div class="outcome" id="detail-outcome" aria-live="polite" hidden></div>
+
+          <h3>History</h3>
+          <ol class="timeline" id="detail-history"></ol>
+          <p class="hint">Each line has the request's correlation id: the same id is in the server log.</p>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ---------------------------------------------------- new order -->
+  <section class="view" id="view-new" aria-labelledby="new-title" hidden>
+    <div class="split split--even">
+      <form class="card" id="new-form" novalidate>
+        <h2 id="new-title">New order</h2>
+        <fieldset>
+          <legend>Order</legend>
+          <label for="f-key">Business key</label>
+          <div class="row">
+            <input id="f-key" name="businessKey" type="text" spellcheck="false" autocomplete="off" required maxlength="40">
+            <button type="button" class="btn btn--small" id="f-key-new">New number</button>
+          </div>
+          <p class="hint">Sending the same key twice is one order and a <strong>409 DUPLICATE</strong>, never two orders.</p>
+          <label for="f-title">Title <span class="optional">optional</span></label>
+          <input id="f-title" name="title" type="text" maxlength="120" placeholder="default: 3-room: from → to">
+        </fieldset>
+        <fieldset>
+          <legend>Customer</legend>
+          <label for="f-name">Name</label>
+          <input id="f-name" name="customerName" type="text" maxlength="80" autocomplete="off" required>
+          <label for="f-phone">Phone</label>
+          <input id="f-phone" name="customerPhone" type="tel" maxlength="20" placeholder="+7 701 555 0101" autocomplete="off" required>
+        </fieldset>
+        <fieldset>
+          <legend>Move</legend>
+          <label for="f-from">From</label>
+          <input id="f-from" name="fromAddress" type="text" maxlength="120" required>
+          <label for="f-to">To</label>
+          <input id="f-to" name="toAddress" type="text" maxlength="120" required>
+          <div class="cols">
+            <div><label for="f-rooms">Rooms</label><input id="f-rooms" name="rooms" type="number" min="1" max="10" value="2" required></div>
+            <div><label for="f-km">Distance, km</label><input id="f-km" name="distanceKm" type="number" min="0" max="2000" value="8" required></div>
+            <div><label for="f-floor">Floor</label><input id="f-floor" name="floor" type="number" min="1" max="40" value="3" required></div>
+          </div>
+          <label class="check"><input id="f-elevator" name="elevator" type="checkbox"> The building has a working elevator</label>
+        </fieldset>
+        <button type="submit" class="btn btn--primary">Register the order</button>
+        <p class="hint"><code>POST /api/v2/move-orders</code> · the order starts in <code>REQUESTED</code> with this price</p>
+        <div class="outcome" id="new-outcome" aria-live="polite" hidden></div>
+      </form>
+
+      <aside class="card" aria-labelledby="quote-title">
+        <h2 id="quote-title">Price</h2>
+        <p class="hint">Recalculated as you type: <code>POST /api/v2/quotes</code>. The tariff is in
+          <code>application.yaml</code> (<code>app.pricing</code>).</p>
+        <table class="table table--quote">
+          <tbody id="quote-lines"></tbody>
+          <tfoot>
+          <tr><th scope="row">Total</th><td class="num" id="quote-total">—</td></tr>
+          <tr><th scope="row">Deposit before a crew is booked</th><td class="num" id="quote-deposit">—</td></tr>
+          </tfoot>
+        </table>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ---------------------------------------------------- crews -->
+  <section class="view" id="view-crews" aria-labelledby="crews-title" hidden>
+    <div class="card">
+      <div class="card__head">
+        <h2 id="crews-title">Crews</h2>
+        <form class="row" id="crews-day-form" novalidate>
+          <label for="crews-day">Free on</label>
+          <input id="crews-day" type="date">
+        </form>
+      </div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+          <tr><th scope="col">Crew</th><th scope="col" class="num">Movers</th><th scope="col">Truck</th>
+            <th scope="col" class="num">Up to rooms</th><th scope="col">On that day</th><th scope="col" class="manager-only"><span class="sr-only">Actions</span></th></tr>
+          </thead>
+          <tbody id="crews-body"></tbody>
+        </table>
+      </div>
+      <p class="hint">One move per crew per day: the database's <code>UNIQUE (crew_id, move_date)</code> decides a race between two dispatchers.</p>
+      <div class="outcome" id="crews-outcome" aria-live="polite" hidden></div>
+    </div>
+
+    <form class="card manager-only" id="crew-form" novalidate>
+      <h2>Add a crew <span class="chip chip--senior">MANAGER</span></h2>
+      <div class="cols">
+        <div><label for="c-name">Name</label><input id="c-name" type="text" maxlength="40" required></div>
+        <div><label for="c-size">Movers</label><input id="c-size" type="number" min="2" max="8" value="3" required></div>
+        <div><label for="c-truck">Truck</label><input id="c-truck" type="text" maxlength="60" value="Hyundai Porter, 3 m" required></div>
+      </div>
+      <button type="submit" class="btn btn--primary">Add crew</button>
+      <p class="hint"><code>POST /api/v2/crews</code> · a dispatcher gets 403</p>
+    </form>
+  </section>
+
+  <!-- ---------------------------------------------------- reports -->
+  <section class="view" id="view-reports" aria-labelledby="reports-title" hidden>
+    <div class="card">
+      <div class="card__head">
+        <h2 id="reports-title">Report</h2>
+        <button type="button" class="btn btn--small" id="reports-refresh">Refresh</button>
+      </div>
+      <div class="kpis">
+        <div class="kpi kpi--hero">
+          <p class="kpi__label">Revenue, completed moves</p>
+          <p class="kpi__value" id="kpi-revenue">—</p>
+        </div>
+        <div class="kpi">
+          <p class="kpi__label">Open pipeline</p>
+          <p class="kpi__value" id="kpi-pipeline">—</p>
+          <p class="kpi__note">REQUESTED, SCHEDULED and IN_PROGRESS, quoted</p>
+        </div>
+        <div class="kpi">
+          <p class="kpi__label">Deposits owed</p>
+          <p class="kpi__value" id="kpi-deposits">—</p>
+          <p class="kpi__note" id="kpi-deposits-note"></p>
+        </div>
+      </div>
+
+      <div class="split split--even">
+        <figure class="figure">
+          <figcaption>Orders by status</figcaption>
+          <div class="bars" id="status-bars" role="img" aria-labelledby="status-table-caption"></div>
+          <table class="sr-only"><caption id="status-table-caption">Orders by status</caption>
+            <tbody id="status-table"></tbody></table>
+        </figure>
+        <div>
+          <h3 class="report-h">Moves, today and the next 7 days</h3>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th scope="col">Day</th><th scope="col">Crew</th><th scope="col">Order</th><th scope="col" class="num">Rooms</th><th scope="col">Status</th></tr></thead>
+              <tbody id="upcoming-body"></tbody>
+            </table>
+          </div>
+          <p class="empty" id="upcoming-empty" hidden>No booked moves.</p>
+        </div>
+      </div>
+      <p class="hint"><code>GET /api/v2/reports/summary</code> · MANAGER only · every number is one SQL aggregate</p>
+    </div>
+  </section>
+
+  <!-- ---------------------------------------------------- staff -->
+  <section class="view" id="view-staff" aria-labelledby="staff-title" hidden>
+    <div class="split split--even">
+      <div class="card">
+        <h2 id="staff-title">Staff</h2>
+        <table class="table">
+          <thead><tr><th scope="col">Username</th><th scope="col">Role</th><th scope="col">Login</th><th scope="col">Added by</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody id="staff-body"></tbody>
+        </table>
+        <p class="empty" id="staff-empty" hidden>Nobody in <code>app_user</code> yet.</p>
+        <p class="hint">Logins stored in the <code>app_user</code> table. The dev classroom users are not here.</p>
+        <div class="outcome" id="staff-outcome" aria-live="polite" hidden></div>
+      </div>
+      <form class="card" id="staff-form" novalidate>
+        <h2>Add a login <span class="chip chip--senior">MANAGER</span></h2>
+        <label for="s-user">Username</label>
+        <input id="s-user" type="text" maxlength="32" spellcheck="false" autocomplete="off" required placeholder="dana">
+        <label for="s-pass">Password <span class="optional">10+ characters</span></label>
+        <input id="s-pass" type="password" minlength="10" maxlength="72" autocomplete="new-password" required>
+        <label for="s-role">Role</label>
+        <select id="s-role"><option>DISPATCHER</option><option>MANAGER</option></select>
+        <button type="submit" class="btn btn--primary">Add</button>
+        <p class="hint"><code>POST /api/v2/staff</code> · stored as a BCrypt hash, never as text</p>
+      </form>
+    </div>
+  </section>
+
+  <details class="card log-card">
+    <summary>Requests from this page</summary>
+    <p class="hint">Every call sends its own <code>X-Correlation-Id</code>. Search the server log for it.
+      The token is never shown, only whether one was sent.</p>
+    <ol class="log" id="request-log"></ol>
+  </details>
+</div>
+
 <footer class="wrap footer">
-  Served by the Spring Boot app itself from <code>src/main/resources/static/</code>.
-  API contract: <a href="/swagger-ui.html">/swagger-ui.html</a> · health: <a href="/actuator/health">/actuator/health</a>
+  Served by the Spring Boot app from <code>src/main/resources/static/</code>.
+  Contract: <a href="/swagger-ui.html">/swagger-ui.html</a> (v2, and the deprecated v1) ·
+  health: <a href="/actuator/health">/actuator/health</a>
 </footer>
 
 <script src="app.js"></script>

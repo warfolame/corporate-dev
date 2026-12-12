@@ -14,11 +14,11 @@
 
     <groupId>io.github.warfolame</groupId>
     <artifactId>move-order-tracker</artifactId>
-    <version>0.6.0-SNAPSHOT</version>
+    <version>0.7.0-SNAPSHOT</version>
     <packaging>jar</packaging>
 
     <name>Move Order Tracker</name>
-    <description>Statuses of move orders for a moving company (Corporate Development, lab-06)</description>
+    <description>Back office of a moving company: orders, crews, prices, payments (Corporate Development, midterm 2)</description>
 
     <properties>
         <!-- the Spring Boot parent turns this into maven.compiler.release=21 -->
@@ -36,6 +36,15 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <!-- the schema is versioned: db/migration/V1__...sql, V2__...sql, applied on every start, prod included -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
         </dependency>
         <!-- PostgreSQL JDBC driver -->
         <dependency>

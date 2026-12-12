@@ -1,10 +1,11 @@
--- One move order. Written by hand; nothing generates this table.
--- IF NOT EXISTS: the dev profile runs this file on every start (spring.sql.init).
+-- V1: the move order from Labs 3-6, unchanged. Written by hand; nothing generates this table.
+-- A laptop database that already has this table (created by the old spring.sql.init) is
+-- baselined at V1 (spring.flyway.baseline-on-migrate), so this file runs only on an empty database.
 --   id            surrogate key: the UUID from MoveOrderId.newId()
 --   business_key  the order number people see (MO-2026-0042); one order per number
---   status        one of the four MoveOrderStatus values from the README
+--   status        one of the MoveOrderStatus values from the README
 --   deposit_paid  a fact about money (DepositRequiredRule), not a second status
-CREATE TABLE IF NOT EXISTS move_order (
+CREATE TABLE move_order (
   id            uuid PRIMARY KEY,
   business_key  text NOT NULL UNIQUE,
   status        text NOT NULL,

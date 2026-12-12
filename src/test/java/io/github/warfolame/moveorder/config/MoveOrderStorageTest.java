@@ -4,14 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.warfolame.moveorder.TestDatabase;
 import io.github.warfolame.moveorder.domain.DuplicateMoveOrder;
 import io.github.warfolame.moveorder.domain.MoveOrder;
 import io.github.warfolame.moveorder.domain.MoveOrderId;
 import io.github.warfolame.moveorder.domain.MoveOrderNumber;
 import io.github.warfolame.moveorder.persistence.MoveOrderJdbc;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,11 +35,10 @@ class MoveOrderStorageTest {
 
     private final MoveOrderNumber number = new MoveOrderNumber("MO-2026-0042");
 
-    /** Starts every test from an empty table built by schema.sql itself. */
+    /** Starts every test from empty tables; Flyway built them when the context started. */
     @BeforeEach
-    void cleanDatabase() throws IOException {
-        jdbc.execute("DROP TABLE IF EXISTS move_order");
-        jdbc.execute(Files.readString(Path.of("src/main/resources/db/schema.sql")));
+    void cleanDatabase() {
+        TestDatabase.clean(jdbc);
     }
 
     @Test

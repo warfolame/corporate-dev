@@ -1122,8 +1122,8 @@ has no password and no secret. Without `CSS_JWT_SECRET` the container stops at s
 `verify` on `ubuntu-latest` with a PostgreSQL 16 service (`css` / `css` / `css`, health-checked with
 `pg_isready`), Temurin 21 with the Maven cache, then `mvn -B -ntp verify`. It uses the dev profile:
 `application-dev.yaml` already points at `localhost:5432`, and that password exists only on the runner.
-`permissions: contents: read`. The file stops at `verify`: no `package -DskipTests`, no deploy job, no
-deploy hook, no secret.
+`permissions: contents: read`. No `package -DskipTests`, no deploy job, no deploy hook, no secret in
+the file.
 
 Since midterm 2 a second job, `image`, runs **only after `verify` is green** (`needs: verify`): it builds
 the Docker image of that commit, starts it with `SPRING_PROFILES_ACTIVE=prod` and settings from `-e`

@@ -1133,6 +1133,10 @@ token and the dev user `nurlan` gets 401. That is continuous delivery up to "thi
 prod mode"; pushing it to a registry and deploying are left out on purpose: there is no server to
 deploy to in this course.
 
+Midterm 2, commit `9b7ce51`: `verify` green (268 tests) and then `image` green (the prod container started,
+migrated a fresh database, signed in the bootstrap manager and refused `nurlan`):
+https://github.com/warfolame/corporate-dev/actions/runs/48963968451
+
 A green verify on commit `b6923d2` (job `verify`: PostgreSQL 16 service, `mvn -B -ntp verify`,
 `Tests run: 197, Failures: 0, Errors: 0`, `BUILD SUCCESS`):
 https://github.com/warfolame/corporate-dev/actions/runs/47518586492

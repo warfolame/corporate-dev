@@ -1,7 +1,65 @@
-# Защита: мидтерм 2 (недели 9–15)
+# Защита: финал (сессия) и мидтерм 2
 
-Шпаргалка на русском. Подробности на английском в [README.md](README.md), раздел
-«Midterm 2: the whole back office».
+Шпаргалка на русском. Подробности на английском в [README.md](README.md): разделы
+«Final: on the server» и «Midterm 2: the whole back office».
+
+## Финал: что изменилось и как показывать
+
+На финале проект показывается **на сервере** (Render), а не на ноутбуке. Ссылки и дата создания базы
+указаны в README, в разделе «Final: on the server».
+
+Что добавилось для финала:
+
+- **Два Maven-модуля.** `move-order-domain` содержит правила на чистой Java, Spring туда даже не
+  подключён, поэтому импорт Spring там просто не скомпилируется. `move-order-app` — само Spring Boot
+  приложение, оно зависит от domain.
+- **JPA.** Строка заказа — это `MoveOrderEntity` (`@Entity`). Создание и подсчёт заказов идут через
+  `MoveOrderRepository` (Spring Data JPA). Остальные запросы (блокировки `FOR UPDATE`, список, отчёт)
+  остались на JDBC. Схему создаёт Flyway, а Hibernate только сверяет её при старте
+  (`ddl-auto: validate`).
+- **CD.** В `ci.yml` три job:
+  - `verify` — на каждый push и pull request;
+  - `image` — только на push;
+  - `deploy` — только на push в `main`, после зелёных `verify` и `image`. Он вызывает deploy hook
+    Render. Хук хранится в секрете GitHub `RENDER_DEPLOY_HOOK`, в коде его нет. Pull request
+    останавливается на `verify`.
+- **Сервер.** Render: один Docker web service и одна PostgreSQL, профиль `prod`, auto-deploy выключен.
+  Значит, на сервер попадает только зелёный `main`.
+- **Страница для клиента.** Убраны «HTTP 200», коды ошибок, пути API и correlation id. Вместо них
+  обычные фразы: «Order MO-… is registered», «You do not have permission for this». Технические
+  детали спрятаны внизу, в свёрнутом блоке «Technical log (for support)».
+- **Выход.** Страница удаляет токен и делает запрос без него. Сервер отвечает 401, страница пишет
+  «You are signed out». Сам 401 виден в техническом логе.
+- **Таблица статусов** ровно из 4 строк, те же 4 строки в тесте `moveFollowsStatusTable`.
+- **Тесты чистят таблицы через `DELETE`**: без `DROP` и без `TRUNCATE`.
+- **Jira:** доска `MOVE`, истории MOVE-1…MOVE-17 (тексты в [JIRA.md](JIRA.md)). Те же номера в
+  коммитах и pull request.
+
+### Перед защитой (5 минут)
+
+1. За минуту-две до показа открой `https://<сервис>.onrender.com/actuator/health`. Бесплатный сервер
+   засыпает через ~15 минут простоя, и первый запрос будит его около минуты. Жди `{"status":"UP"}`.
+2. Открой `https://<сервис>.onrender.com/` и войди как менеджер, созданный при первом запуске
+   (`CSS_BOOTSTRAP_MANAGER`).
+3. Если сервер пустой: на вкладке Staff добавь диспетчера, на вкладке Crews добавь 2–3 бригады.
+   Тестовых `aliya` и `nurlan` на сервере нет, и это правильно: в prod нет dev-пользователей.
+4. Код показываешь в IntelliJ. После разделения на модули нажми справа Maven → Reload (⟳), затем
+   открой `move-order-app/src/main/java/.../config/Application.java` и запускай по зелёному ▶ рядом
+   с `main`. Старая конфигурация запуска указывает на старый модуль.
+
+### Что показать по финалу
+
+| Что | Где показать |
+|---|---|
+| CI → CD | GitHub → Actions: последний run на `main`: `verify` ✓ → `image` ✓ → `deploy` ✓. Run pull request: только `verify` |
+| Секрет | GitHub → Settings → Secrets and variables → Actions: `RENDER_DEPLOY_HOOK` (значение не видно никому) |
+| Сервер | Render: web service (Docker, branch `main`, Auto-Deploy: Off) и PostgreSQL. Env vars: `SPRING_PROFILES_ACTIVE=prod`, `CSS_DB_URL`, `CSS_DB_USER`, `CSS_DB_PASSWORD`, `CSS_JWT_SECRET`, `APP_DOWNSTREAM_BASEURL` |
+| Модули | дерево проекта в IntelliJ: `move-order-domain` и `move-order-app`; `move-order-domain/pom.xml` без Spring |
+| JPA | `MoveOrderEntity`, `MoveOrderRepository`, в `MoveOrderService` методы `persist(...)` и `count(...)`; в `application.yaml` `ddl-auto: validate` |
+| Таблица статусов | README «Status table» (4 строки) и `MoveOrderPolicyTest.moveFollowsStatusTable` (те же 4) |
+| DELETE в тестах | `move-order-app/src/test/.../TestDatabase.java` |
+| Выход → 401 | на сайте Log out → «You are signed out»; внизу Technical log: `GET /api/me` 401, token not sent |
+| Таймаут банка (503) | на сервере банк — это httpbin, он всегда отвечает 200. Таймаут показываешь тестом `PaymentsClientSocketTest` в IntelliJ (▶ у класса) или локально с остановленным `provider.py` (шаги 11–13 ниже) |
 
 ## О чём проект в двух фразах
 
@@ -24,9 +82,9 @@
 - полноценная веб-страница;
 - второй CI-job, который собирает и запускает Docker-образ.
 
-Тестов стало 268 (было 197).
+Тестов стало 268 (было 197): 64 в модуле domain, 204 в модуле app.
 
-## Запуск перед защитой (Mac + IntelliJ)
+## Запуск на ноутбуке (Mac + IntelliJ), как на мидтерме
 
 1. Docker Desktop запущен, контейнер PostgreSQL `corporate-dev-lab5-postgres-1` работает (порт 5432).
    Ничего пересоздавать не надо: при первом запуске Flyway сам добавит новые таблицы, старые данные
@@ -34,7 +92,7 @@
 2. Порт 8080 свободен (если занят, проверь `lsof -i :8080` и закрой лишнее).
 3. Фейковый «банк» из Lab 6 на порту 9090: `python3 provider.py 201`. Он отвечает и на
    `/settlements` (деньги), и на `/notifications` (SMS).
-4. В IntelliJ запусти `Application` (или `mvn spring-boot:run` в терминале).
+4. В IntelliJ запусти `Application` из модуля `move-order-app` (или `mvn spring-boot:run` в корне проекта).
 5. Открой http://localhost:8080/ и проверь, что http://localhost:8080/actuator/health показывает `UP`.
 
 При каждом запуске демо-данные возвращаются в исходное состояние:
@@ -67,21 +125,25 @@
 
 ## Сценарий показа (5–7 минут)
 
+С финала страница пишет фразы, а не коды. В колонке «Что видно» в скобках указан ответ сервера: его
+видно внизу страницы, в Technical log (for support). На сервере вместо `aliya`/`nurlan` входят
+сотрудники, которых добавил менеджер.
+
 | # | Что делаешь | Что видно | Тема мидтерма |
 |---|---|---|---|
 | 1 | Открываешь `/actuator/health` и `/swagger-ui.html` | `UP`; в Swagger есть v2 и старый v1, помеченный deprecated | работающий API, REST/OpenAPI, версии |
 | 2 | Входишь как `aliya` (кнопка Use) | роль DISPATCHER, таймер токена 15:00, вкладок Reports и Staff нет | Spring Security, JWT, роли |
 | 3 | New order: заполняешь клиента и адреса, меняешь комнаты и этаж | справа цена пересчитывается построчно | бизнес-логика, конфиг из yaml |
-| 4 | Register the order | `201`, номер `MO-2026-xxxx` | REST, 201 + Location |
-| 5 | Ещё раз нажимаешь Register с тем же номером | `409 DUPLICATE`, заказ один | дубликат бизнес-ключа |
-| 6 | Open → Record deposit → в «Book a crew» ставишь **сегодняшнюю** дату и выбираешь Alatau (помечена busy) → Book | `409 CREW_BUSY`: у бригады уже есть переезд в этот день | ограничение в БД решает гонку |
-| 7 | Выбираешь свободную бригаду → Book | `SCHEDULED`, в истории новая строка с correlation id | |
-| 8 | Start the move | `IN_PROGRESS` | |
-| 9 | Complete (MANAGER only) | `403 FORBIDDEN`, заказ не изменился | закрытое действие, 403 |
-| 10 | Log out, входишь как `nurlan`, открываешь этот заказ, Complete and settle | `200 COMPLETED`; в окне `provider.py` видны `/settlements` и `/notifications` с тем же `page-…` id | интеграция, correlation id |
-| 11 | Останавливаешь `provider.py` (Ctrl+C), открываешь `MO-2026-0001`, Complete | `503 DOWNSTREAM`, заказ остался `IN_PROGRESS` (банк молчит или недоступен: ждём максимум 2 с) | таймаут, обязательный вызов |
-| 12 | Показываешь лог IntelliJ: ищешь (Cmd+F) correlation id из ответа | строка `stays IN_PROGRESS: settlement failed` с тем же id | логи, поиск сбоя |
-| 13 | Снова запускаешь `provider.py 201`, ещё раз Complete | `200 COMPLETED`, кнопка исчезла (заказ закрыт). Повторный запрос (например, из Swagger) тоже 200, но банк второй раз не вызывается: это проверяет тест | безопасный повтор |
+| 4 | Register the order | «Order MO-2026-xxxx is registered» (201) | REST, 201 + Location |
+| 5 | Ещё раз нажимаешь Register с тем же номером | «This order number is already used» (409 `DUPLICATE`), заказ один | дубликат бизнес-ключа |
+| 6 | Open → Record deposit → в «Book a crew» ставишь **сегодняшнюю** дату и выбираешь Alatau (помечена busy) → Book | «That crew already has a move on that day» (409 `CREW_BUSY`) | ограничение в БД решает гонку |
+| 7 | Выбираешь свободную бригаду → Book | «Crew booked», статус Scheduled, в истории новая строка | |
+| 8 | Start the move | «The move has started», статус In progress | |
+| 9 | Complete (manager only) | «You do not have permission for this» (403), заказ не изменился | закрытое действие, 403 |
+| 10 | Log out, входишь как `nurlan`, открываешь этот заказ, Complete and settle | «Payment settled, the move is completed» (200); в окне `provider.py` видны `/settlements` и `/notifications` с тем же `page-…` id, что в Technical log | интеграция, correlation id |
+| 11 | Останавливаешь `provider.py` (Ctrl+C), открываешь `MO-2026-0001`, Complete | «The payment provider did not answer in time» и «Reference for support: page-…» (503 `DOWNSTREAM`), заказ остался In progress (ждём максимум 2 с) | таймаут, обязательный вызов |
+| 12 | Показываешь лог IntelliJ: ищешь (Cmd+F) id из «Reference for support» | строка `stays IN_PROGRESS: settlement failed` с тем же id | логи, поиск сбоя |
+| 13 | Снова запускаешь `provider.py 201`, ещё раз Complete | «Payment settled…», кнопка исчезла (заказ закрыт). Повторный запрос (например, из Swagger) тоже 200, но банк второй раз не вызывается: это проверяет тест | безопасный повтор |
 | 14 | Вкладка Reports | выручка крупно, заказы по статусам, переезды на неделю | |
 | 15 | Говоришь про архитектуру (ниже) | | компромисс архитектуры |
 
@@ -91,7 +153,9 @@
 
 - Ресурсы `/api/v2/move-orders`, действия `.../{id}/deposit|schedule|start|complete|cancel`.
 - Коды: 201 + Location, 400, 401, 403, 404, 409, 422, 503.
-- Ошибка всегда одинаковая: `{code, message, correlationId}`, без stack trace.
+- Ошибка в API всегда одинаковая: `{code, message, correlationId}`, без stack trace. Страница
+  показывает человеку только `message` (или свою фразу), а при сбое банка или сервера ещё
+  «Reference for support» — это `correlationId`.
 - v2 появился, потому что у создания заказа добавились обязательные поля (клиент, адреса, комнаты).
   Старые клиенты v1 получали бы 400, а это ломающее изменение.
 - v1 оставлен как был. Он помечен deprecated и отвечает заголовками `Deprecation`, `Sunset`
@@ -143,7 +207,9 @@
   - job `verify` — `mvn verify` с PostgreSQL;
   - job `image` — запускается только после зелёного `verify`. Собирает образ, стартует его в prod-режиме
     на пустой базе и проверяет health, 5 миграций, вход первого менеджера и то, что `nurlan` получает 401.
-- Это CD до шага «образ запускается»; деплоя нет, потому что в курсе нет сервера.
+- С финала есть третий job, `deploy`: только push в `main`, только после зелёных `verify` и `image`.
+  Он вызывает deploy hook Render из секрета `RENDER_DEPLOY_HOOK`. Pull request останавливается на
+  `verify`.
 - Feature freeze: после зелёной сборки меняем только баги и документацию.
 
 **Неделя 15.**
@@ -158,8 +224,8 @@
 1. Банк лёг. Менеджер нажимает «Завершить».
 2. Через 2 секунды приложение сдаётся и отвечает `503 DOWNSTREAM`. Транзакция откатилась: заказ
    остался `IN_PROGRESS`, записи «завершён» нет, SMS не ушло.
-3. На экране менеджера есть correlation id. Поддержка ищет его в логе и сразу видит строку
-   «settlement failed» с номером заказа.
+3. На экране менеджера есть «Reference for support: page-…» — это correlation id. Поддержка ищет
+   его в логе и сразу видит строку «settlement failed» с номером заказа.
 4. Банк поднялся, менеджер нажимает ещё раз и получает `200 COMPLETED`. Деньги списаны один раз.
 
 Если ляжет SMS-шлюз, история другая, и так задумано: бронь остаётся, в логе
@@ -178,4 +244,13 @@
 | Как отключённый сотрудник ещё может работать? | Его токен живёт до 15 минут: JWT без состояния. Мы осознанно приняли этот компромисс |
 | Почему цена хранится в заказе? | Новый тариф не должен менять цену, на которую клиент уже согласился |
 | Что такое correlation id? | Номер запроса. Он в ответе, в каждой строке лога, у банка и в истории заказа. По нему находят сбой |
-| Что такое CI и CD? | CI: каждый push собирает проект и гоняет тесты. CD: после зелёной сборки готовый образ запускается автоматически, у нас до шага «образ стартует в prod» |
+| Что такое CI и CD? | CI: каждый push и pull request собирает проект и гоняет тесты (`verify`). CD: после зелёной сборки `main` автоматически уезжает на сервер (`deploy` → Render) |
+| Почему deploy hook — секрет? | Это URL, который запускает деплой. У кого он есть, тот может деплоить. Поэтому он лежит в GitHub Secrets, в логе маскируется, а pull request из чужого форка его не получает |
+| Почему auto-deploy на Render выключен? | Иначе Render деплоил бы каждый push в `main`, даже красный. Сейчас деплой только через хук, а хук вызывается только после зелёного `verify` |
+| Зачем два модуля? | Правило «в domain нет Spring» проверяет компилятор, а не grep: в `move-order-domain` Spring нет в зависимостях, и импорт не соберётся |
+| JPA или JDBC? | Оба. Простую вставку и подсчёт делает JPA (`saveAndFlush`, `countByBusinessKey`). Блокировку `FOR UPDATE`, список с фильтрами и отчёт делаем на JDBC, чтобы видеть SQL. Транзакция одна на оба |
+| Что такое `ddl-auto: validate`? | При старте Hibernate сверяет `@Entity` с таблицей, которую создал Flyway. Если колонки нет или тип не тот, приложение не стартует. Таблицы Hibernate не создаёт и не меняет |
+| Почему тесты используют `DELETE`, а не `DROP`? | Таблицы создаёт Flyway, тест их не трогает и удаляет только строки (сначала дочерние). Схема остаётся той, что в проде |
+| Зачем убрали «200 OK» со страницы? | Клиенту нужен результат словами. Коды и correlation id остались в API и в свёрнутом техническом логе для поддержки |
+| Что такое Jira? | Трекер задач. Доска `MOVE`, каждая лабораторная — история MOVE-N; тот же номер в коммите и в pull request |
+| Где база и когда она истечёт? | Render PostgreSQL, бесплатная. Дата создания в README; бесплатная база живёт 30 дней. После этого создаётся новая, а схему восстановит Flyway |

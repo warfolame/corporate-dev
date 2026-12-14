@@ -2,7 +2,125 @@
 
 We build a move order tracker for a moving company. Dispatchers take orders, price them, book crews and
 start moves; managers complete them (the money is settled first), run the crews, the staff and the report.
-The sections after [Midterm 2](#midterm-2-the-whole-back-office) are the labs in the order they were built.
+[Final](#final-on-the-server) is the server and what the session asked for;
+[Midterm 2](#midterm-2-the-whole-back-office) is the whole back office; the sections after it are the labs
+in the order they were built.
+
+## Final: on the server
+
+The defense runs on a public server, not on a laptop. GitHub Actions tests every push and every pull
+request; a green push to `main` is deployed to Render.
+
+| What | Where |
+|---|---|
+| The back office | **https://FILL-IN.onrender.com/** |
+| Health | **https://FILL-IN.onrender.com/actuator/health** → 200 `{"status":"UP"}` |
+| API | https://FILL-IN.onrender.com/swagger-ui.html |
+| Database | Render PostgreSQL 16, free plan, created on **FILL-IN (YYYY-MM-DD)** |
+| Deploys | the `deploy` job of each green run on `main`: https://github.com/warfolame/corporate-dev/actions |
+
+The free plan has two catches. The web service **sleeps** after about 15 minutes without a request, and
+the first request then takes about a minute: open the health URL before the defense. The free database
+**expires 30 days after its creation date** (above): if the defense is later than that, a new database
+is created and its four values go into the web service's env vars (the schema comes back by itself:
+Flyway V1..V5 on an empty database).
+
+### From a push to the server
+
+```text
+pull request      -> verify                                   (stops here)
+push, any branch  -> verify -> image
+push to main      -> verify -> image -> deploy -> Render builds the Dockerfile of main -> health 200
+```
+
+| Job | Runs on | Does |
+|---|---|---|
+| `verify` (CI) | every push, every pull request | `mvn -B -ntp verify` against a PostgreSQL 16 service, dev profile |
+| `image` | pushes, after `verify` is green | builds the image, starts it with `prod` and `-e` settings only, checks health, the 5 migrations and the first login |
+| `deploy` (CD) | pushes to `main`, after `verify` and `image` are green | one `POST` to the Render deploy hook |
+
+The deploy hook is a URL that starts a deploy. Whoever has it can redeploy, so it is the repository
+secret `RENDER_DEPLOY_HOOK` (GitHub: Settings → Secrets and variables → Actions), not a line in a file.
+`ci.yml` reads it as `${{ secrets.RENDER_DEPLOY_HOOK }}`; GitHub masks it in the log, and a pull request
+from a fork never gets it. Without the secret the job fails with one clear line instead of deploying
+nothing quietly.
+
+**Auto-deploy is off** on Render. Render deploys only when the hook is called, and the hook is called only
+after a green `verify`: a red commit on `main` never reaches the server.
+
+### Render: one web service, one database
+
+| Render | Setting |
+|---|---|
+| PostgreSQL | free, version 16, the same region as the web service |
+| Web service | runtime **Docker**, this repository, branch `main`, `Dockerfile` at the root, health check path `/actuator/health`, auto-deploy **off** |
+
+The web service's environment (the names are the ones in git; the values are only on Render):
+
+| Variable | Value |
+|---|---|
+| `SPRING_PROFILES_ACTIVE` | `prod` |
+| `CSS_DB_URL` | `jdbc:postgresql://<internal host>:5432/<database>`: the host and database from the database's page. Render's own `postgresql://user:password@...` string is not a JDBC URL |
+| `CSS_DB_USER` | from the database's page |
+| `CSS_DB_PASSWORD` | from the database's page |
+| `CSS_JWT_SECRET` | 64 random hex characters (`openssl rand -hex 32`) |
+| `APP_DOWNSTREAM_BASEURL` | the payment provider. For the demo `https://httpbin.org/anything`: it answers 200 to any `POST`, so a settlement succeeds |
+| `CSS_BOOTSTRAP_MANAGER`, `CSS_BOOTSTRAP_PASSWORD` | the first manager (password 12+ characters); created once, while `app_user` has no manager |
+
+Not set on purpose: `PORT` (Render sets it; `server.port: ${PORT:8080}` reads it) and
+`APP_NOTIFICATIONS_BASEURL` (the SMS gateway then uses the provider's address). The server has no dev
+users and no demo data: the bootstrap manager signs in, adds a dispatcher on *Staff* and crews on
+*Crews*, and the flow starts from an empty list.
+
+### Two Maven modules
+
+```text
+move-order-tracker            pom: the parent, Spring Boot 4.1.1, Java 21, the two modules
+├── move-order-domain         jar: package domain. No compile dependency at all: no Spring, no spring-web,
+│                             no JPA, no JDBC, no HTTP. Test scope: JUnit 5 and Mockito
+└── move-order-app            the Spring Boot application: handler, config, persistence, client, the page,
+                              the Flyway migrations. Depends on move-order-domain.
+                              Builds move-order-app/target/move-order-tracker-0.8.0-SNAPSHOT.jar
+```
+
+The rule "the domain has no Spring" is no longer a grep: `move-order-domain` cannot import
+`org.springframework` because Spring is not on its classpath, so such an import does not compile.
+`mvn -pl move-order-domain dependency:tree` lists no Spring artifact.
+
+### JPA next to JDBC
+
+The `move_order` row is written and counted through JPA:
+
+| Class (package `persistence`) | What |
+|---|---|
+| `MoveOrderEntity` | `@Entity @Table(name = "move_order")`: the columns of V1 + V2; `toDomain()` and `of(...)` map it to the domain `MoveOrder` |
+| `MoveOrderRepository` | `JpaRepository<MoveOrderEntity, UUID>` with `countByBusinessKey` |
+
+`MoveOrderService.register` (v1 and v2) calls `rows.saveAndFlush(...)`: the `INSERT` runs at once, so a
+second order with the same number fails right there (PostgreSQL `23505`) and becomes `DuplicateMoveOrder`,
+409. `MoveOrderService.count` is `countByBusinessKey`. The locked reads (`SELECT ... FOR UPDATE`), the
+list with filters, the history and the report stay JDBC: they are SQL we want to see. One transaction
+manager (JPA's) serves both, so a new order and its `CREATED` history row commit or roll back together.
+
+Flyway owns the schema. Hibernate has `ddl-auto: validate`: at startup it checks the entity against the
+table Flyway made and stops the application if a column is missing or has the wrong type; it never
+creates or changes a table. `open-in-view: false`: no database work after the controller returns.
+
+### What the final asked for, and where it is
+
+| Criterion | Where |
+|---|---|
+| CD after CI, only on `main` | `deploy` job in [`ci.yml`](.github/workflows/ci.yml); a pull request stops at `verify` |
+| the hook is a secret | `RENDER_DEPLOY_HOOK`, GitHub Actions secret; not in git |
+| one Docker web service + PostgreSQL, `prod` | [Render](#render-one-web-service-one-database); env names above |
+| two modules, the domain without Spring | [Two Maven modules](#two-maven-modules) |
+| JPA `@Entity`, persist and count through JPA | [JPA next to JDBC](#jpa-next-to-jdbc) |
+| the status table | [exactly four rows](#status-table), the same four in `MoveOrderPolicyTest.moveFollowsStatusTable` |
+| tests clean the tables with `DELETE` | `TestDatabase`: `DELETE FROM` children first, no `DROP`, no `TRUNCATE`; the count test (`MoveOrderStorageTest`) is not `@Transactional` |
+| logout | the page drops the token, then calls `GET /api/me` without it; the server answers **401** and the page says "You are signed out" (the 401 is in the technical log) |
+| the page reads like a product | no `HTTP 200`, codes or API paths in the messages; a declined payment or a server problem has a "reference for support" (the correlation id); see [The auth page](#the-auth-page) |
+| one pull request per lab | story ids in the title, the lab's checklist in the body |
+| Jira | board `MOVE`: stories MOVE-1 … MOVE-17 (see [`JIRA.md`](JIRA.md)), one per lab step, the same ids as the commits and pull requests |
 
 ## Midterm 2: the whole back office
 
@@ -23,8 +141,9 @@ moving company. It is still **one** Spring Boot application, **one** PostgreSQL 
 
 The page at `http://localhost:8080/` is the whole back office: orders with filters, search and pages; the
 order card with only the buttons its status and the role allow; a new-order form with a live price; crews
-free or busy on a day; the report (manager); staff (manager); and the list of requests the page sent,
-each with its `X-Correlation-Id`.
+free or busy on a day; the report (manager); staff (manager). Messages are plain sentences for the
+people who use it; the requests with their `X-Correlation-Id` are in a technical log folded away at the
+bottom (see [The auth page](#the-auth-page)).
 
 ### Lifecycle
 
@@ -39,13 +158,30 @@ REQUESTED --deposit--> REQUESTED (paid) --book crew + day--> SCHEDULED --start, 
 
 | Rule | Who checks it | Answer when broken |
 |---|---|---|
-| the status table below | `TransitionRule` (`MoveOrderPolicy`) | 409 `INVALID_TRANSITION` |
+| the [Status table](#status-table) and the full lifecycle below | `TransitionRule` (`MoveOrderPolicy`) | 409 `INVALID_TRANSITION` |
 | no crew is booked before the deposit | `DepositRequiredRule` | 409 `INVALID_TRANSITION` |
 | one move per crew per day | PostgreSQL: `UNIQUE (crew_id, move_date)` in `crew_booking` | 409 `CREW_BUSY` |
 | a crew of N movers takes up to 2N rooms; an inactive crew takes nothing | `Crew.checkCanTake` | 409 `CREW_UNAVAILABLE` |
 | no booking for a day in the past (Asia/Almaty) | `MoveOrderService.schedule` | 400 `VALIDATION` |
 | no start before the booked day | `MoveOrderService.start` | 409 `INVALID_TRANSITION` |
 | a cancel has a reason | `CancelRequest` and the `CHECK` `move_order_cancel_has_reason` | 400 `VALIDATION` |
+
+The [Status table](#status-table) keeps its four rows from Lab 1. The whole lifecycle, with the rows
+midterm 2 added, is this; `MoveOrderPolicyTest` holds both tables, each in its own `@CsvSource`:
+
+| From        | To          | Allowed | Reason                                                  |
+|-------------|-------------|---------|---------------------------------------------------------|
+| IN_PROGRESS | COMPLETED   | yes     | the money is settled, the move is closed                |
+| REQUESTED   | CANCELLED   | yes     | the customer called it off before a crew was booked     |
+| SCHEDULED   | CANCELLED   | yes     | called off after booking: the crew's day is freed       |
+| IN_PROGRESS | CANCELLED   | no      | the crew is already carrying the boxes                  |
+| CANCELLED   | SCHEDULED   | no      | a cancelled order stays cancelled: take a new order     |
+| COMPLETED   | CANCELLED   | no      | a settled order is never cancelled                      |
+
+- **IN_PROGRESS → CANCELLED.** The crew is at work and paid by the hour; a stop halfway is still a move to
+  complete and bill, not an order that never happened.
+- **CANCELLED → anything.** The crew's day was given to someone else. A customer who calls back is a new
+  order with today's price.
 
 Two dispatchers who book the same crew for the same day at the same moment both pass the Java check;
 the database lets one row in and the other gets 409 `CREW_BUSY` (`ScheduleSideEffectsTest` runs that race
@@ -123,7 +259,7 @@ there are none, and the first manager comes from `CSS_BOOTSTRAP_MANAGER` and `CS
 ### Schema: Flyway
 
 The hand-written `schema.sql` became migrations in
-[`src/main/resources/db/migration`](src/main/resources/db/migration). Flyway runs them when the app starts,
+[`move-order-app/src/main/resources/db/migration`](move-order-app/src/main/resources/db/migration). Flyway runs them when the app starts,
 in every profile, and writes what it did into `flyway_schema_history`.
 
 | Version | Adds |
@@ -169,7 +305,7 @@ without a second settlement, recording a paid deposit is 200 without a second ev
 
 | Module | Tables it writes | Code | Talks to others through |
 |---|---|---|---|
-| Orders | `move_order` | `MoveOrderService`, `MoveOrderJdbc`, `MoveOrderPolicy`, rules | the service methods |
+| Orders | `move_order` | `MoveOrderService`, `MoveOrderRepository` (JPA), `MoveOrderJdbc`, `MoveOrderPolicy`, rules | the service methods |
 | Crews and booking | `crew`, `crew_booking` | `CrewService`, `CrewJdbc`, `Crew` | called by Orders inside the same transaction |
 | Pricing | none | `PriceCalculator`, `Tariff` | a pure function |
 | History | `move_order_event` | `MoveOrderEventJdbc` | written by Orders |
@@ -178,7 +314,8 @@ without a second settlement, recording a paid deposit is 200 without a second ev
 | Staff and auth | `app_user` | `StaffService`, `StaffJdbc`, `UsersConfig`, `TokenService` | Spring Security |
 | Reports | none, reads all | `ReportService`, `ReportJdbc` | read-only SQL |
 
-The packages are still the Lab 1 layers (`domain`, `config`, `persistence`, `client`, `handler`); the
+The packages are still the Lab 1 layers (`domain`, `config`, `persistence`, `client`, `handler`); since
+the final `domain` is its own Maven module (see [Two Maven modules](#two-maven-modules)). The business
 module borders are the ports, the events and the tables each module writes.
 
 **What could become a service later, in this order:**
@@ -202,7 +339,7 @@ compensations for a two-row write.
 |---|---|---|
 | **modular monolith**, not microservices | one deploy, one transaction for booking + status, one place to read the logs | one team's release train; a slow report shares the CPU with the dispatchers |
 | SMS **after the commit**, no outbox | no broker, an SMS never announces a change that rolled back | if the app dies between the commit and the send, that SMS is lost; the outbox is the next step |
-| **JDBC** by hand, not JPA | every query and lock (`FOR UPDATE`) is visible and tested | more code to write |
+| **JPA for the new row, JDBC for the rest** | insert and count in a few lines; every lock (`FOR UPDATE`), filter and report is visible SQL | two ways to one table; `saveAndFlush` so the insert runs before the JDBC history row |
 | **stateless JWT** | no session table, any instance checks a token | a disabled login keeps its token up to 15 minutes |
 | **v1 kept** next to v2 | old clients keep working until the sunset | two controllers to keep correct |
 
@@ -228,7 +365,7 @@ The same story for the SMS gateway ends differently, on purpose: the booking sta
 | running API | `/actuator/health` 200, `/swagger-ui.html` with v1 (deprecated) and v2 |
 | a business flow | as `aliya`: new order (price appears) → deposit → book a crew → start |
 | duplicate business key | send the same order again: 409 `DUPLICATE`, still one row |
-| locked action | as `aliya`: *Complete (MANAGER only)* → 403; as `nurlan`: complete → 200 |
+| locked action | as `aliya`: *Complete (manager only)* → "You do not have permission" (403 in the technical log); as `nurlan`: complete → 200 |
 | downstream timeout | provider stopped → 503 `DOWNSTREAM`, the order stays `IN_PROGRESS`; provider back → 200 |
 | a race the database decides | book a busy crew → 409 `CREW_BUSY` |
 | a production failure | the story above, with the correlation id from the page found in the log |
@@ -239,7 +376,7 @@ The same story for the SMS gateway ends differently, on purpose: the booking sta
 | Test | What it locks |
 |---|---|
 | `PriceCalculatorTest`, `MoveDetailsTest`, `CrewTest` | the tariff by hand, deposit rounding, masked phones, crew size |
-| `MoveOrderPolicyTest` | the status table with the `CANCELLED` rows |
+| `MoveOrderPolicyTest` | the status table (4 rows) and the rest of the lifecycle with `CANCELLED` (6 rows), each in its own `@CsvSource` |
 | `OrdersV2ApiTest` | the whole flow over HTTP on PostgreSQL: 201 + price, 409 `DUPLICATE` with one row, 400 bodies, list filters and masking, deposit → book → start → 403 → 200 with one settlement, the history with actors and the caller's correlation id, 503 keeps `IN_PROGRESS`, `CREW_BUSY`, `CREW_UNAVAILABLE`, past day, start before the day, cancel frees the day, v1 deprecation headers |
 | `BackOfficeV2ApiTest` | crews, report and staff: a dispatcher gets 403 and nothing is written; a new login signs in, a disabled one cannot; the hash is BCrypt |
 | `ScheduleSideEffectsTest` | the SMS after commit; a failed SMS is counted and the booking stays; a rolled-back booking sends nothing; two threads, one crew, one day: one wins |
@@ -279,12 +416,9 @@ and throws `IllegalStateException` if it is forbidden.
 | SCHEDULED | IN_PROGRESS | yes     | crew arrived, move started                                        |
 | REQUESTED | COMPLETED   | no      | cannot close an order with no crew scheduled (skipped scheduling) |
 | COMPLETED | IN_PROGRESS | no      | cannot reopen a completed, paid order                             |
-| IN_PROGRESS | COMPLETED | yes     | the money is settled, the move is closed                          |
-| REQUESTED | CANCELLED   | yes     | the customer called it off before a crew was booked               |
-| SCHEDULED | CANCELLED   | yes     | called off after booking: the crew's day is freed                 |
-| IN_PROGRESS | CANCELLED | no      | the crew is already carrying the boxes                            |
-| CANCELLED | SCHEDULED   | no      | a cancelled order stays cancelled: take a new order               |
-| COMPLETED | CANCELLED   | no      | a settled order is never cancelled                                |
+
+Two allowed changes, two forbidden ones. The rest of the lifecycle (complete, cancel) is in
+[Midterm 2: Lifecycle](#lifecycle).
 
 ## Forbidden — why
 
@@ -294,10 +428,6 @@ and throws `IllegalStateException` if it is forbidden.
 - **COMPLETED → IN_PROGRESS.** A completed order is already paid, and the crew has already been paid for it.
   Reopening it would change closed financial records and the crew's work history.
   Any extra work (a forgotten box, a damage claim) is a new order with its own price.
-- **IN_PROGRESS → CANCELLED.** The crew is at work and paid by the hour; a stop halfway is still a move to
-  complete and bill, not an order that never happened.
-- **CANCELLED → anything.** The crew's day was given to someone else. A customer who calls back is a new
-  order with today's price.
 
 ## Rules
 
@@ -512,9 +642,9 @@ What the provider printed (one line per POST, none for the repeat, none while it
 ## Storage
 
 Move orders live in PostgreSQL, in a table written by hand. Since midterm 2 that Lab 3 file is the first
-Flyway migration, [`V1__move_order.sql`](src/main/resources/db/migration/V1__move_order.sql), and V2..V5
-add to it (see [Schema: Flyway](#schema-flyway)). Still no ORM: the application talks to PostgreSQL over
-plain JDBC.
+Flyway migration, [`V1__move_order.sql`](move-order-app/src/main/resources/db/migration/V1__move_order.sql), and V2..V5
+add to it (see [Schema: Flyway](#schema-flyway)). Since the final a new row is inserted and counted
+through JPA (see [JPA next to JDBC](#jpa-next-to-jdbc)); every other query is plain JDBC.
 
 ```sql
 CREATE TABLE move_order (
@@ -589,9 +719,9 @@ ERROR:  new row for relation "move_order" violates check constraint "move_order_
 
 | Package       | What                                                                                            |
 |---------------|-------------------------------------------------------------------------------------------------|
-| `domain`      | `MoveOrderId`, `MoveOrderNumber`, `MoveOrderStatus`, `MoveOrderPolicy`, rules, `DuplicateMoveOrder`; no JDBC, no Spring |
-| `persistence` | `MoveOrderJdbc` (`@Repository`): `insert`, `count`, `findById`, `findByNumber` with `JdbcTemplate` and `?`; status ↔ text mapping; duplicate key → `DuplicateMoveOrder` |
-| `config`      | `MoveOrderService` (`@Service`, `@Transactional` on `register` and `insertTwice`); DataSource from `application-dev.yaml` |
+| `domain`      | `MoveOrderId`, `MoveOrderNumber`, `MoveOrderStatus`, `MoveOrderPolicy`, rules, `DuplicateMoveOrder`; no JDBC, no Spring (module `move-order-domain`) |
+| `persistence` | `MoveOrderEntity` (`@Entity`) and `MoveOrderRepository` (JPA): insert and count; `MoveOrderJdbc` (`@Repository`): `findById`, `findByNumber` with `JdbcTemplate` and `?`; status ↔ text mapping |
+| `config`      | `MoveOrderService` (`@Service`, `@Transactional` on `register` and `insertTwice`, read-only `count`); duplicate key (`23505`) → `DuplicateMoveOrder`; DataSource from `application-dev.yaml` |
 
 The repository maps `MoveOrderStatus` to the text column and back with an explicit `switch`.
 Text that is not one of the four statuses throws `IllegalStateException`; it never becomes a new status.
@@ -860,7 +990,7 @@ logs who did it. The domain policy stays plain Java: `TransitionNotAllowed` is a
 | no token                                   | 401. The service method is not called.                               |
 
 A new order is `REQUESTED`, and Lab 1 only lets `IN_PROGRESS` be completed. So the dev profile
-also runs [`db/dev/afterMigrate.sql`](src/main/resources/db/dev/afterMigrate.sql) (until midterm 2:
+also runs [`db/dev/afterMigrate.sql`](move-order-app/src/main/resources/db/dev/afterMigrate.sql) (until midterm 2:
 `db/dev-data.sql`): the demo order `MO-2026-0001` (id `5eed0001-2026-4000-8000-000000000001`) is put back
 to `IN_PROGRESS` on every start, next to the other demo orders and crews. Prod does not run this file.
 
@@ -879,33 +1009,40 @@ sign-in, the token in one variable, the 403 for `aliya`, the countdown, the log 
 below work the same way, now on the order card.
 
 `http://localhost:8080/` is our own page, served by the same Spring Boot process from
-[`src/main/resources/static/`](src/main/resources/static/) (`index.html`, `app.css`, `app.js`;
+[`move-order-app/src/main/resources/static/`](move-order-app/src/main/resources/static/) (`index.html`, `app.css`, `app.js`;
 no framework, no second dev server, so no CORS bean is needed).
 
-- Before login: the product name, the two roles, and the two dev users (marked dev-only).
+Since the final the page speaks to a customer, not to a developer (the teacher's remark at the midterm
+defense): no `HTTP 200`, no error codes, no API paths and no correlation ids in the messages. A message
+says what happened in a sentence. A declined payment or a server-side problem also shows **"Reference for
+support: …"**, which is the request's `X-Correlation-Id`: the customer reads it to support, and support
+finds the same id in the server log. The technical side is folded away at the bottom, in *Technical log (for support)*: each request with
+its method, path, HTTP status, "token sent" or "not sent" (never the token) and its id.
+
+- Before login: the product name, the two roles, and the sign-in form. The two dev users are shown only
+  when the page is opened on `localhost` (they exist only in the dev profile); on the server the sign-in
+  stands alone.
 - Login form (`type="password"`): `POST /api/v1/auth/login` with `Content-Type: application/json`.
-  A wrong password shows `401`, `UNAUTHENTICATED`, `bad username or password` and keeps the form.
+  A wrong password shows "Wrong username or password" and keeps the form.
 - After login: the username and role from `GET /api/me`, `expiresIn` (15 min) and a countdown.
   The token is kept in one JavaScript variable only: not in the URL, not in `localStorage`, not on the page.
-- Move order: read (the dev demo order is filled in) or register; it shows the HTTP status and the status token.
-- Complete: as `aliya` it shows `403 FORBIDDEN`, reads the order again and shows it is still
-  `IN_PROGRESS`. As `nurlan` it shows `200` and `COMPLETED` (with a provider on port 9090); a second
-  click shows `200` again and settles nothing. With no provider it shows `503 DOWNSTREAM`, and the
-  order stays `IN_PROGRESS`.
-- Log out drops the variable and shows the form again; the next call from the page is a `401`, shown as such.
-- Every call sends `X-Correlation-Id`; on 400, 401, 403, 409, 422 and 503 the page shows `code`, `message` and
-  `correlationId` from the JSON, never a stack trace. A request log lists each call with "token sent" or
-  "not sent", never the token.
+- Complete: as `aliya` it shows "You do not have permission for this" (the server's 403), reads the order
+  again and it is still *In progress*. As `nurlan` it shows "Payment settled, the move is completed" (with a
+  provider); a second click settles nothing. With no provider it shows "The payment provider did not answer
+  in time" (the server's 503 `DOWNSTREAM`), and the order stays *In progress*.
+- Log out drops the variable, then calls `GET /api/me` **without** a token: the server answers **401**, and
+  the page says "You are signed out. The old session no longer works". The technical log shows that
+  call: `GET /api/me`, 401, token not sent.
+- The page never shows a stack trace: only the sentence from our error record (`message`) or its own.
 
-| Step in the browser                                     | Result on the page                       |
-|---------------------------------------------------------|------------------------------------------|
-| open `/`                                                | Move Order Tracker, not a Spring login   |
-| sign in as `aliya` with a wrong password                | 401 `UNAUTHENTICATED`, form still there  |
-| sign in as `aliya` / `dispatcher-dev`                   | `aliya`, `DISPATCHER`, no raw JWT        |
-| Read                                                    | 200, `IN_PROGRESS`                       |
-| Complete                                                | 403, status still `IN_PROGRESS`          |
-| Log out, sign in as `nurlan` / `manager-dev`, Complete   | 200, `COMPLETED` (provider up); 503 `DOWNSTREAM`, still `IN_PROGRESS` (provider down) |
-| Log out, Read                                           | 401 `valid token required`               |
+| Step in the browser                                     | Result on the page                       | Server answer (technical log) |
+|---------------------------------------------------------|------------------------------------------|-------------------------------|
+| open `/`                                                | Move Order Tracker, not a Spring login   | |
+| sign in as `aliya` with a wrong password                | "Wrong username or password", form still there | 401 |
+| sign in as `aliya` / `dispatcher-dev`                   | `aliya`, `DISPATCHER`, no raw JWT        | 200 |
+| an *In progress* order, Complete                        | "You do not have permission for this", still *In progress* | 403 |
+| Log out, sign in as `nurlan` / `manager-dev`, Complete   | "Payment settled, the move is completed" (provider up); "The payment provider did not answer in time", still *In progress* (provider down) | 200; 503 |
+| Log out                                                 | "You are signed out"                     | `GET /api/me` 401 |
 
 ### Real calls (`mvn spring-boot:run`)
 
@@ -987,20 +1124,20 @@ create and read add `401`.
 
 ## Configuration, profiles, health
 
-Nothing that changes between a laptop and a server is written in Java. A grep of `src/main/java`
-for `jdbc:postgresql` or `http://` finds nothing.
+Nothing that changes between a laptop and a server is written in Java. A grep of
+`move-order-app/src/main/java` for `jdbc:postgresql` or `http://` finds nothing.
 
 | File                     | Holds                                                                                      |
 |--------------------------|--------------------------------------------------------------------------------------------|
 | `application.yaml`       | what every run shares: `server.port: ${PORT:8080}`, `spring.profiles.default: dev`, the error-leak settings, the log pattern with `correlationId=`, actuator exposure, `info`. No URL, no password |
 | `application-dev.yaml`   | the laptop: PostgreSQL `localhost:5432/css`, user and password `css` (classroom default); Flyway reads `db/migration` and `db/dev` (the demo seed); payment provider and SMS gateway `http://localhost:9090`, timeouts `2s` and `1s`; the classroom JWT secret; the two dev users |
-| `application-prod.yaml`  | a server: `CSS_DB_URL`, `CSS_DB_USER`, `CSS_DB_PASSWORD`, `CSS_DOWNSTREAM_URL`, `CSS_NOTIFY_URL`, `CSS_JWT_SECRET` from the environment, and optionally `CSS_BOOTSTRAP_MANAGER` with `CSS_BOOTSTRAP_PASSWORD`. No default secret, no users |
+| `application-prod.yaml`  | a server: `CSS_DB_URL`, `CSS_DB_USER`, `CSS_DB_PASSWORD`, `CSS_JWT_SECRET`, `APP_DOWNSTREAM_BASEURL` from the environment; optionally `APP_NOTIFICATIONS_BASEURL` (else the provider's address) and `CSS_BOOTSTRAP_MANAGER` with `CSS_BOOTSTRAP_PASSWORD`. No default secret, no users |
 
 A plain `mvn spring-boot:run` uses `dev`. A server runs with `SPRING_PROFILES_ACTIVE=prod` and the
-six variables. The committed files never activate `prod`.
+five required variables. The committed files never activate `prod`.
 
-There is no JPA (Lab 3 is JDBC by design), so the yaml has no `ddl-auto` or `open-in-view`. The shared
-yaml has the Flyway keys (`locations`, `baseline-on-migrate`), the tariff (`app.pricing`) and the
+Since the final the shared yaml has `spring.jpa.hibernate.ddl-auto: validate` (Flyway owns the schema,
+Hibernate only checks it) and `open-in-view: false`. It also has the Flyway keys (`locations`, `baseline-on-migrate`), the tariff (`app.pricing`) and the
 business time zone (`app.time-zone: Asia/Almaty`, the `Clock` bean every "today" comes from).
 
 ### The payment provider's address
@@ -1024,14 +1161,15 @@ the Lab 3 port `DepositPayments`. Since Lab 6 they build the `RestClient` that s
 | Test              | What it proves                                                                          |
 |-------------------|-----------------------------------------------------------------------------------------|
 | `DevProfileTest`  | with `dev`, the base URL is `http://localhost:9090` and the timeout 2 seconds, the port is a `PaymentsClient`, the database is localhost `css`; other yaml binds other values. No socket to port 9090 |
-| `ProdProfileTest` | with `prod`, the datasource and the base URL come from `CSS_*` variables                 |
+| `ProdProfileTest` | with `prod`, the datasource comes from `CSS_*` variables and the base URLs from `APP_DOWNSTREAM_BASEURL` / `APP_NOTIFICATIONS_BASEURL` |
 | `ActuatorTest`    | health is exactly `{"status":"UP"}`, info carries the product name, `env`, `beans`, `heapdump`, `configprops`, `metrics` are 404 (Lab 6), exposure is `health, info` |
 
 ## Delivery (Lab 6)
 
 Another team never opens our IDE. They build the image, run it on a laptop next to their PostgreSQL,
-read [`CHANGELOG.md`](CHANGELOG.md), and run `mvn -q verify`. Nothing is uploaded to a host: there is
-no public URL, no registry push and no deploy job.
+read [`CHANGELOG.md`](CHANGELOG.md), and run `mvn -q verify`. In Lab 6 nothing was uploaded to a host: no
+public URL, no registry push and no deploy job. The final adds the deploy: see
+[Final: on the server](#final-on-the-server).
 
 ### The image: a JRE and one jar
 
@@ -1039,16 +1177,16 @@ no public URL, no registry push and no deploy job.
 
 | Stage | Base | Does |
 |---|---|---|
-| `build` | `maven:3.9-eclipse-temurin-21` | copies `pom.xml` and `src` (no `COPY . .`), runs `mvn -B -ntp -DskipTests package`. `-DskipTests` only here: Actions already ran the tests |
+| `build` | `maven:3.9-eclipse-temurin-21` | copies the root `pom.xml`, the two module poms and the two `src` folders (no `COPY . .`), runs `mvn -B -ntp -DskipTests -pl move-order-app -am package`. `-DskipTests` only here: Actions already ran the tests |
 | run | `eclipse-temurin:21-jre-jammy` | one file, `/app/app.jar`; user `app` (uid 10001), not root; `EXPOSE 8080`; `java -XX:MaxRAMPercentage=75 -jar app.jar` |
 
 The run stage has no Maven, no source and no password. There is no `ENV` or `ARG` for
 `CSS_DB_PASSWORD` or `CSS_JWT_SECRET`: they come from `-e` at `docker run`, and the prod profile has
-no default for them. [`.dockerignore`](.dockerignore) keeps `target`, `.git`, `.idea`, `.env` and
-`*.md` out of the build context.
+no default for them. [`.dockerignore`](.dockerignore) keeps `target` (of every module), `.git`, `.idea`,
+`.env` and `*.md` out of the build context.
 
 `application.yaml` has `server.port: ${PORT:8080}`. A fallback is right for a port; it would be wrong
-for a password. `PORT` is not set in this lab, so it is 8080 everywhere.
+for a password. `PORT` is not set on a laptop, so it is 8080 there; Render sets it on the server.
 
 ### Run it against PostgreSQL on the host
 
@@ -1068,8 +1206,7 @@ docker run --rm -p 8080:8080 --add-host=host.docker.internal:host-gateway \
   -e CSS_DB_USER=css \
   -e CSS_DB_PASSWORD=css \
   -e CSS_JWT_SECRET=<32+ characters, the dev secret is fine here> \
-  -e CSS_DOWNSTREAM_URL=http://host.docker.internal:9090 \
-  -e CSS_NOTIFY_URL=http://host.docker.internal:9090 \
+  -e APP_DOWNSTREAM_BASEURL=http://host.docker.internal:9090 \
   -e CSS_BOOTSTRAP_MANAGER=aruzhan -e CSS_BOOTSTRAP_PASSWORD=<12+ characters> \
   move-order-tracker:local
 ```
@@ -1083,15 +1220,14 @@ docker run --rm -p 8080:8080 ^
   -e CSS_DB_USER=css ^
   -e CSS_DB_PASSWORD=css ^
   -e CSS_JWT_SECRET=<32+ characters, the dev secret is fine here> ^
-  -e CSS_DOWNSTREAM_URL=http://host.docker.internal:9090 ^
-  -e CSS_NOTIFY_URL=http://host.docker.internal:9090 ^
+  -e APP_DOWNSTREAM_BASEURL=http://host.docker.internal:9090 ^
   -e CSS_BOOTSTRAP_MANAGER=aruzhan -e CSS_BOOTSTRAP_PASSWORD=<12+ characters> ^
   move-order-tracker:local
 ```
 
 The prod profile has no dev users: sign in as the bootstrap manager, then add staff on the *Staff* tab.
-`APP_DOWNSTREAM_BASEURL=...` (the lecture's name) works as well: Spring binds it to
-`app.downstream.base-url` ahead of the yaml. On Linux, PostgreSQL must also listen on the Docker bridge
+Spring binds `APP_DOWNSTREAM_BASEURL` to `app.downstream.base-url`; the SMS gateway uses the same address
+unless `APP_NOTIFICATIONS_BASEURL` is set. On Linux, PostgreSQL must also listen on the Docker bridge
 (`listen_addresses` and a `pg_hba.conf` line for `172.16.0.0/12`); Docker Desktop needs nothing.
 
 ### The health proof (this container, on localhost)
@@ -1122,16 +1258,17 @@ has no password and no secret. Without `CSS_JWT_SECRET` the container stops at s
 `verify` on `ubuntu-latest` with a PostgreSQL 16 service (`css` / `css` / `css`, health-checked with
 `pg_isready`), Temurin 21 with the Maven cache, then `mvn -B -ntp verify`. It uses the dev profile:
 `application-dev.yaml` already points at `localhost:5432`, and that password exists only on the runner.
-`permissions: contents: read`. No `package -DskipTests`, no deploy job, no deploy hook, no secret in
-the file.
+`permissions: contents: read`. No `package -DskipTests` and no secret in the file. A pull request stops
+here.
 
-Since midterm 2 a second job, `image`, runs **only after `verify` is green** (`needs: verify`): it builds
+Since midterm 2 a second job, `image`, runs **only after `verify` is green** (`needs: verify`), and
+since the final only on a push: it builds
 the Docker image of that commit, starts it with `SPRING_PROFILES_ACTIVE=prod` and settings from `-e`
 only (a fresh PostgreSQL, a random JWT secret, a random bootstrap password masked in the log), and fails
 unless health is `UP`, the log says `Successfully applied 5 migrations`, the bootstrap manager gets a
 token and the dev user `nurlan` gets 401. That is continuous delivery up to "this exact image starts in
-prod mode"; pushing it to a registry and deploying are left out on purpose: there is no server to
-deploy to in this course.
+prod mode". Since the final a third job, `deploy`, sends a green `main` to Render: see
+[From a push to the server](#from-a-push-to-the-server).
 
 Midterm 2, commit `9b7ce51`: `verify` green (268 tests) and then `image` green (the prod container started,
 migrated a fresh database, signed in the bootstrap manager and refused `nurlan`):
@@ -1149,6 +1286,10 @@ the week 15 defense: only a failing test, a boot error from a missing env var, t
 and the CHANGELOG may change. No new endpoint, no new migration, no third role, no Kafka, Redis or
 second service.
 
+For the session the freeze was lifted a second time, only for what the final criteria ask for: the two
+modules, JPA for the order row, the deploy job and the server, the four-row status table, `DELETE` in the
+tests, the env names and the logout 401 (see the CHANGELOG). No new endpoint and no new migration.
+
 ## Package diagram
 
 ```
@@ -1160,8 +1301,9 @@ second service.
   [ filter chain: SecurityConfig (URL rules)  ->  401 / 403 written by handler.SecurityErrors ]
         |
   handler                         config                               persistence
-  v2: OrdersV2Controller   ---->  MoveOrderService @Service  ------->  MoveOrderJdbc (FOR UPDATE)
-      QuotesV2Controller            @Transactional, @PreAuthorize      MoveOrderEventJdbc (history)
+  v2: OrdersV2Controller   ---->  MoveOrderService @Service  ------->  MoveOrderRepository (JPA: insert, count)
+      QuotesV2Controller            @Transactional, @PreAuthorize      MoveOrderJdbc (FOR UPDATE), MoveOrderEntity
+                                                                       MoveOrderEventJdbc (history)
       CrewsV2Controller    ---->  CrewService    @PreAuthorize  ---->  CrewJdbc (UNIQUE crew+day)
       ReportsV2Controller  ---->  ReportService  @PreAuthorize  ---->  ReportJdbc (aggregates)
       StaffV2Controller    ---->  StaffService   @PreAuthorize  ---->  StaffJdbc (BCrypt hashes)
@@ -1175,7 +1317,7 @@ second service.
         |                         client: PaymentsClient  -- POST /settlements ------> payment provider
         |                                 NotificationsClient -- POST /notifications -> SMS gateway
         v                                 v                                  v
-                                           domain
+                         domain  (its own Maven module: move-order-domain)
      MoveOrder, MoveOrderId, MoveOrderNumber, MoveOrderStatus, MoveOrderPolicy, rules (chain)
      MoveDetails, Quote, QuoteLine, Tariff, PriceCalculator, Crew, CrewId, Booking, EventType, MoveOrderEvent
      MoveOrderCard, MoveOrderSearch, ResultPage, ReportSummary, StaffMember, MoveOrderChanged
@@ -1188,7 +1330,8 @@ second service.
   PostgreSQL, schema by Flyway: move_order, crew, crew_booking, move_order_event, app_user
 ```
 
-Arrows point **inward**: the outer packages use `domain`, and `domain` uses nothing else.
+Arrows point **inward**: the outer packages use `domain`, and `domain` uses nothing else. Everything above
+the domain block is the module `move-order-app`.
 `domain` has no `org.springframework`, `ResponseEntity`, `jakarta.validation` or `java.sql` import.
 `dto` is empty for now.
 
@@ -1211,8 +1354,8 @@ CREATE DATABASE css OWNER css;
 Then:
 
 ```bash
-mvn -q verify          # compile + all tests; tests empty the tables (Flyway made them) before each case
-mvn spring-boot:run    # dev profile: Flyway migrates, the demo data is reset, serves on port 8080
+mvn -q verify          # both modules, all tests; tests DELETE the rows (Flyway made the tables) before each case
+mvn spring-boot:run    # from the root: runs move-order-app, dev profile, Flyway migrates, demo data reset, port 8080
 ```
 
 Completing an order also needs the payment provider on port 9090 (see [Try it](#try-it)); without it
@@ -1231,10 +1374,10 @@ the answer is 503. The container: see [Delivery](#delivery-lab-6).
 Boundary checks (each prints nothing):
 
 ```bash
-grep -rE "java\.sql|org\.springframework|jakarta\.validation|ResponseEntity" src/main/java/io/github/warfolame/moveorder/domain
-grep -rn "dev-only-move-orders" src/main/java          # the dev JWT secret
-grep -rnE "\{noop\}|formLogin\(Customizer|anyRequest\(\)\.permitAll" src/main
-grep -rE "jdbc:postgresql|http://" src/main/java
-grep -rnE "new RestClient|WebClient|randomUUID" src/main/java/io/github/warfolame/moveorder/handler/ApiErrorAdvice.java src/main/java/io/github/warfolame/moveorder/handler/SecurityErrors.java src/main/java/io/github/warfolame/moveorder/client
-grep -rniE "jakarta\.persistence|data-jpa" --include=*.java --include=pom.xml .
+grep -rE "java\.sql|org\.springframework|jakarta\.|ResponseEntity" move-order-domain/src/main/java
+grep -rn "dev-only-move-orders" move-order-app/src/main/java          # the dev JWT secret
+grep -rnE "\{noop\}|formLogin\(Customizer|anyRequest\(\)\.permitAll" move-order-app/src/main
+grep -rE "jdbc:postgresql|http://" move-order-app/src/main/java
+grep -rnE "new RestClient|WebClient|randomUUID" move-order-app/src/main/java/io/github/warfolame/moveorder/handler/ApiErrorAdvice.java move-order-app/src/main/java/io/github/warfolame/moveorder/handler/SecurityErrors.java move-order-app/src/main/java/io/github/warfolame/moveorder/client
+grep -rn "jakarta.persistence" move-order-app/src/main/java --include=*.java -l | grep -v /persistence/
 ```

@@ -1,9 +1,13 @@
-# Two jobs on every push and every pull request, both against a fresh PostgreSQL 16.
-#   verify: mvn verify with the dev profile (application-dev.yaml: localhost:5432, user css, password css;
-#           that password exists only on this runner).
-#   image:  only after verify is green. Builds the Docker image of this commit, starts it with the prod
-#           profile and settings from -e only, and checks health, the migrations and the first login.
-# Nothing is pushed to a registry and nothing is deployed: the pipeline stops at "this image starts".
+# Three jobs, each against a fresh PostgreSQL 16 where it needs one.
+#   verify: every push and every pull request. mvn verify with the dev profile (application-dev.yaml:
+#           localhost:5432, user css, password css; that password exists only on this runner).
+#           A pull request stops here.
+#   image:  pushes only, after verify is green. Builds the Docker image of this commit, starts it with the
+#           prod profile and settings from -e only, and checks health, the migrations and the first login.
+#   deploy: pushes to main only, after verify and image are green. Calls the Render deploy hook, kept in
+#           the repository secret RENDER_DEPLOY_HOOK (never in this file). Render then builds the same
+#           Dockerfile from main and starts it with the env vars set on the service.
+# Nothing is pushed to a registry: Render builds the image itself.
 name: ci
 on: [push, pull_request]
 permissions:
@@ -37,6 +41,7 @@ jobs:
 
   image:
     needs: verify
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -65,7 +70,7 @@ jobs:
           docker run -d --name app --network host \
             -e SPRING_PROFILES_ACTIVE=prod \
             -e CSS_DB_URL=jdbc:postgresql://localhost:5432/css -e CSS_DB_USER=css -e CSS_DB_PASSWORD=css \
-            -e CSS_DOWNSTREAM_URL=http://localhost:9090 -e CSS_NOTIFY_URL=http://localhost:9090 \
+            -e APP_DOWNSTREAM_BASEURL=http://localhost:9090 \
             -e CSS_JWT_SECRET="$(openssl rand -hex 32)" \
             -e CSS_BOOTSTRAP_MANAGER=ci-manager -e CSS_BOOTSTRAP_PASSWORD="$BOOTSTRAP_PASSWORD" \
             move-order-tracker:${{ github.sha }}
@@ -82,3 +87,20 @@ jobs:
       - name: Container log
         if: always()
         run: docker logs app || true
+
+  deploy:
+    needs: [verify, image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the Render deploy hook
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
+            echo "::error::The repository secret RENDER_DEPLOY_HOOK is not set (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK" -o /dev/null
+          echo "Render accepted the deploy of ${GITHUB_SHA::7}."

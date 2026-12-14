@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.warfolame</groupId>
+        <artifactId>move-order-tracker</artifactId>
+        <version>0.8.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>move-order-app</artifactId>
+    <packaging>jar</packaging>
+
+    <name>Move Order Tracker: app</name>
+    <description>The Spring Boot process: config, handler (REST + the page), client (HTTP out), dto, persistence</description>
+
+    <properties>
+        <!-- the root turns spring-boot:run off for the pom and the domain; this module is the one that runs -->
+        <spring-boot.run.skip>false</spring-boot.run.skip>
+    </properties>
+
+    <dependencies>
+        <!-- the rules: ids, statuses, policy, rules, prices and the ports, in plain Java -->
+        <dependency>
+            <groupId>io.github.warfolame</groupId>
+            <artifactId>move-order-domain</artifactId>
+        </dependency>
+        <!-- Spring core + auto-configuration + logging, no web server -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter</artifactId>
+        </dependency>
+        <!-- JdbcTemplate and the HikariCP pool: the SQL we write for crews, bookings, history, reports -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <!-- JPA (Hibernate) for the move_order row: @Entity MoveOrderEntity maps the table Flyway V1 created.
+             ddl-auto is validate: Hibernate checks the table, it never creates or changes it -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
+        <!-- the schema is versioned: db/migration/V1__...sql, V2__...sql, applied on every start, prod included -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <!-- PostgreSQL JDBC driver -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <!-- HTTP: Spring MVC on Tomcat, JSON. Boot 4 name of spring-boot-starter-web -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
+        </dependency>
+        <!-- the validator behind @Valid, @NotBlank, @Size; starter-webmvc does not bring it -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+        <!-- RestClient and the auto-configured RestClient.Builder (observed by Micrometer):
+             the one outbound call to the payment provider. Servlet app, so not WebClient -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-restclient</artifactId>
+        </dependency>
+        <!-- /actuator/health and /actuator/info -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <!-- the filter chain: 401 and 403 happen here, before any controller -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+        <!-- creates and checks our own JWTs (Nimbus): JwtEncoder at login, JwtDecoder on every call.
+             Boot 4 name of spring-boot-starter-oauth2-resource-server. This API issues its own token: no "log in with Google" starter -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+        </dependency>
+        <!-- /v3/api-docs and /swagger-ui.html; the 3.x line matches Spring Boot 4 -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+            <version>${springdoc.version}</version>
+        </dependency>
+        <!-- JUnit Jupiter (incl. params), Mockito, Spring test support -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- jwt() and @WithMockUser for MockMvc; puts the filter chain into @WebMvcTest -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- @WebMvcTest and MockMvc -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <!-- target/move-order-tracker-<version>.jar, the one jar the Dockerfile copies -->
+        <finalName>move-order-tracker-${project.version}</finalName>
+        <plugins>
+            <!-- mvn spring-boot:run, and an executable jar on mvn package -->
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

@@ -1,0 +1,38 @@
+# The laptop. PostgreSQL from compose.yaml with the classroom login css/css
+# (a local default, not a production secret). The payment provider is expected on port 9090:
+# completing a move order POSTs /settlements there and waits at most the timeout below.
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/css
+    username: css
+    password: css
+  flyway:
+    # the migrations, plus db/dev/afterMigrate.sql: after every migrate (every start) it puts the
+    # demo back: three crews, five orders, one per status, MO-2026-0001 IN_PROGRESS. Dev only.
+    locations: classpath:db/migration, classpath:db/dev
+
+app:
+  downstream:
+    base-url: http://localhost:9090
+    # connect timeout and read timeout of the RestClient; the short timeout lives only in the socket test
+    timeout: 2s
+  notifications:
+    # the SMS gateway that tells the customer "your move is scheduled / done". A side effect:
+    # it is called after the commit, and its failure never changes the answer. The demo provider
+    # on 9090 answers both paths, so one throw-away script plays both systems.
+    base-url: http://localhost:9090
+    timeout: 1s
+  jwt:
+    # HS256 signing secret: a classroom value, 32+ characters. Not a production secret:
+    # application-prod.yaml reads CSS_JWT_SECRET, and no secret is written in src/main/java.
+    secret: dev-only-move-orders-jwt-secret-change-me-0123456789
+  dev:
+    # The two classroom users. Only the dev profile has them; prod ships no users.
+    # UsersConfig stores each password as a BCrypt hash ({bcrypt}$2a$10$...), never as this text.
+    users:
+      - username: aliya
+        password: dispatcher-dev
+        role: DISPATCHER
+      - username: nurlan
+        password: manager-dev
+        role: MANAGER

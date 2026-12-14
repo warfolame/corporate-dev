@@ -1,0 +1,31 @@
+# Production (the Render web service). Everything that varies comes from the environment; there is no
+# default secret. The host's dashboard holds the values, git holds only these names:
+#   SPRING_PROFILES_ACTIVE=prod
+#   CSS_DB_URL       jdbc:postgresql://<internal host>:5432/<database>   (no password in the URL)
+#   CSS_DB_USER, CSS_DB_PASSWORD, CSS_JWT_SECRET
+#   APP_DOWNSTREAM_BASEURL       the payment provider (required call before COMPLETED)
+#   APP_NOTIFICATIONS_BASEURL    the SMS gateway (side effect after commit); optional, defaults to the provider
+#   PORT                         set by the host; application.yaml reads it, 8080 when absent
+# A missing CSS_JWT_SECRET, or one shorter than 32 characters, stops the application at startup.
+# No dev users here. Staff live in the app_user table (V5). The first manager comes from
+#   CSS_BOOTSTRAP_MANAGER, CSS_BOOTSTRAP_PASSWORD   (optional; both or neither, password 12+ characters)
+# and is created only while app_user has no manager. Then that manager adds the rest of the staff.
+spring:
+  datasource:
+    url: ${CSS_DB_URL}
+    username: ${CSS_DB_USER}
+    password: ${CSS_DB_PASSWORD}
+
+app:
+  downstream:
+    base-url: ${APP_DOWNSTREAM_BASEURL}
+    timeout: 2s
+  notifications:
+    base-url: ${APP_NOTIFICATIONS_BASEURL:${APP_DOWNSTREAM_BASEURL}}
+    timeout: 1s
+  bootstrap:
+    # empty means "no bootstrap", not a default password: nothing is created without both values
+    manager: ${CSS_BOOTSTRAP_MANAGER:}
+    password: ${CSS_BOOTSTRAP_PASSWORD:}
+  jwt:
+    secret: ${CSS_JWT_SECRET}

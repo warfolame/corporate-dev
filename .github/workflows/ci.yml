@@ -1,0 +1,106 @@
+# Three jobs, each against a fresh PostgreSQL 16 where it needs one.
+#   verify: every push and every pull request. mvn verify with the dev profile (application-dev.yaml:
+#           localhost:5432, user css, password css; that password exists only on this runner).
+#           A pull request stops here.
+#   image:  pushes only, after verify is green. Builds the Docker image of this commit, starts it with the
+#           prod profile and settings from -e only, and checks health, the migrations and the first login.
+#   deploy: pushes to main only, after verify and image are green. Calls the Render deploy hook, kept in
+#           the repository secret RENDER_DEPLOY_HOOK (never in this file). Render then builds the same
+#           Dockerfile from main and starts it with the env vars set on the service.
+# Nothing is pushed to a registry: Render builds the image itself.
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: css
+          POSTGRES_PASSWORD: css
+          POSTGRES_DB: css
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U css -d css"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - run: mvn -B -ntp verify
+
+  image:
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: css
+          POSTGRES_PASSWORD: css
+          POSTGRES_DB: css
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U css -d css"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image of this commit
+        run: docker build -t move-order-tracker:${{ github.sha }} .
+      - name: Start it with the prod profile (every setting from -e)
+        run: |
+          BOOTSTRAP_PASSWORD="$(openssl rand -hex 16)"
+          echo "::add-mask::$BOOTSTRAP_PASSWORD"
+          echo "BOOTSTRAP_PASSWORD=$BOOTSTRAP_PASSWORD" >> "$GITHUB_ENV"
+          docker run -d --name app --network host \
+            -e SPRING_PROFILES_ACTIVE=prod \
+            -e CSS_DB_URL=jdbc:postgresql://localhost:5432/css -e CSS_DB_USER=css -e CSS_DB_PASSWORD=css \
+            -e APP_DOWNSTREAM_BASEURL=http://localhost:9090 \
+            -e CSS_JWT_SECRET="$(openssl rand -hex 32)" \
+            -e CSS_BOOTSTRAP_MANAGER=ci-manager -e CSS_BOOTSTRAP_PASSWORD="$BOOTSTRAP_PASSWORD" \
+            move-order-tracker:${{ github.sha }}
+      - name: Health 200, five migrations, the first manager signs in, no dev users
+        run: |
+          for i in $(seq 1 60); do curl -fs localhost:8080/actuator/health && break; sleep 2; done
+          curl -fs localhost:8080/actuator/health | grep -q '"UP"'
+          docker logs app > app.log 2>&1
+          grep -q 'Successfully applied 5 migrations' app.log
+          curl -fs -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
+            -d "{\"username\":\"ci-manager\",\"password\":\"$BOOTSTRAP_PASSWORD\"}" | grep -q accessToken
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/api/v1/auth/login \
+            -H 'Content-Type: application/json' -d '{"username":"nurlan","password":"manager-dev"}')" = 401
+      - name: Container log
+        if: always()
+        run: docker logs app || true
+
+  deploy:
+    needs: [verify, image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the Render deploy hook
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
+            echo "::error::The repository secret RENDER_DEPLOY_HOOK is not set (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK" -o /dev/null
+          echo "Render accepted the deploy of ${GITHUB_SHA::7}."

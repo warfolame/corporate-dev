@@ -1,0 +1,73 @@
+# What every run shares. No URL and no password here: those come from a profile.
+server:
+  # a fallback is right for the port (8080 on a laptop and in the image); never for a password
+  port: ${PORT:8080}
+
+spring:
+  application:
+    name: move-order-tracker
+  profiles:
+    # a local boot with no flag uses the laptop setup; production sets SPRING_PROFILES_ACTIVE=prod
+    default: dev
+  # The schema is versioned: db/migration/V1__..., V2__..., applied in order on every start, prod
+  # included. A database that already has move_order from the old spring.sql.init is baselined at V1.
+  flyway:
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    baseline-version: 1
+  # JPA maps the move_order row (MoveOrderEntity). Flyway owns the schema: Hibernate only checks that the
+  # table and columns it maps are there, at start, and refuses to boot if not. Never create or update.
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    # no database session held open while the JSON is written: the service returns domain types
+    open-in-view: false
+  # Boot's own error page: never show a stack trace, exception text or binding dump.
+  web:
+    error:
+      include-stacktrace: never
+      include-message: never
+      include-binding-errors: never
+      include-exception: false
+
+# Every line carries the request's correlation id from the MDC (CorrelationFilter);
+# a line outside a request prints correlationId=-
+logging:
+  pattern:
+    level: "%5p correlationId=%X{correlationId:-}"
+
+# Actuator: only health and info over HTTP. Health says UP or DOWN, nothing about the database.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+      # no Kubernetes here: no liveness/readiness groups, so the body is exactly {"status":"UP"}
+      probes:
+        enabled: false
+  info:
+    env:
+      enabled: true
+
+# The business settings every profile shares. PricingProperties and the Clock read these.
+app:
+  # the company works in Almaty: "today" and move dates are Almaty dates, whatever the server says
+  time-zone: Asia/Almaty
+  pricing:
+    # tenge (KZT), whole numbers. The quote and the stored price of an order come from here.
+    base-kzt: 20000
+    per-room-kzt: 15000
+    included-km: 5
+    per-km-kzt: 400
+    # carrying by the stairs: per floor above the first, per room, when there is no elevator
+    stairs-per-floor-per-room-kzt: 1500
+    deposit-percent: 20
+
+info:
+  app:
+    name: Move Order Tracker
+    description: Move orders for a moving company (CSS-3008)

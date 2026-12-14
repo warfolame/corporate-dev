@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.warfolame</groupId>
+        <artifactId>move-order-tracker</artifactId>
+        <version>0.8.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>move-order-domain</artifactId>
+    <packaging>jar</packaging>
+
+    <name>Move Order Tracker: domain</name>
+    <description>The rules of a move order in plain Java 21: ids, statuses, the policy, the rules, prices, ports.
+        No compile dependency at all: no Spring, no spring-web, no JPA, no validation, no java.net.http.</description>
+
+    <!-- test scope only: the domain's main code compiles on the JDK alone -->
+    <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>
